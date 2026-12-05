@@ -11,14 +11,17 @@ import {
   MessageCircle,
   Package,
   Plus,
+  QrCode,
   RefreshCw,
   Search,
   Send,
   Settings,
   ShieldCheck,
   ShoppingBag,
+  Smartphone,
   Truck,
   Users,
+  WifiOff,
   XCircle,
 } from 'lucide-react';
 import {
@@ -115,8 +118,14 @@ export function AdminPanel({ onBackToStore, onCatalogMutated }: AdminPanelProps)
   const [sedexInput, setSedexInput] = useState('31.90');
   const [maxInstallmentsInput, setMaxInstallmentsInput] = useState('12');
 
-  // Evolution live test phone
+  // Evolution live test phone & QR code pairing state
   const [testEvoPhone, setTestEvoPhone] = useState('');
+  const [evoConnState, setEvoConnState] = useState<
+    'unknown' | 'unconfigured' | 'not_found' | 'close' | 'connecting' | 'open'
+  >('unknown');
+  const [evoQrCode, setEvoQrCode] = useState<string | null>(null);
+  const [evoPairingCode, setEvoPairingCode] = useState<string | null>(null);
+  const [evoLoading, setEvoLoading] = useState<'status' | 'connect' | 'logout' | null>(null);
 
   // New product form
   const [showNewProductForm, setShowNewProductForm] = useState(false);
@@ -516,6 +525,130 @@ export function AdminPanel({ onBackToStore, onCatalogMutated }: AdminPanelProps)
       setSavingKey(null);
     }
   }
+
+  const checkEvolutionStatus = useCallback(
+    async (silent = false) => {
+      if (!adminToken) return;
+      if (!silent) setEvoLoading('status');
+      try {
+        const resp = await fetch('/api/admin/evolution/status', {
+          headers: { Authorization: `Bearer ${adminToken}` },
+        });
+        const data = await resp.json();
+        if (!resp.ok) {
+          if (!silent) flashError(data.error || 'Erro ao verificar status da Evolution API.');
+          return;
+        }
+        const nextState = data.state || 'close';
+        setEvoConnState(nextState);
+        if (nextState === 'open') {
+          setEvoQrCode((prev) => {
+            if (prev) {
+              flash('WhatsApp conectado com sucesso pela Evolution API!');
+            }
+            return null;
+          });
+          setEvoPairingCode(null);
+        }
+      } catch {
+        if (!silent) flashError('Falha ao consultar o status da Evolution API.');
+      } finally {
+        if (!silent) setEvoLoading(null);
+      }
+    },
+    [adminToken]
+  );
+
+  async function handleConnectEvolutionQr() {
+    if (!adminToken) return;
+    setEvoLoading('connect');
+    setErrorBanner(null);
+    try {
+      // Save URL & instance name automatically if user typed them before clicking Generate QR
+      if (intConfig.evolutionApiUrl.trim() && intConfig.evolutionInstanceName.trim()) {
+        const saveResp = await fetch('/api/admin/integrations', {
+          method: 'PATCH',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${adminToken}`,
+          },
+          body: JSON.stringify(intConfig),
+        });
+        if (saveResp.ok) {
+          const saveData = await saveResp.json();
+          if (saveData.integrationsConfig) setIntConfig(saveData.integrationsConfig);
+          if (saveData.integrations) setIntegrations(saveData.integrations);
+        }
+      }
+
+      const resp = await fetch('/api/admin/evolution/connect', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${adminToken}` },
+      });
+      const data = await resp.json();
+      if (!resp.ok) {
+        flashError(data.error || 'Não foi possível gerar o QR Code na Evolution API.');
+        return;
+      }
+
+      if (data.state === 'open') {
+        setEvoConnState('open');
+        setEvoQrCode(null);
+        setEvoPairingCode(null);
+        flash('Esta instância já está conectada ao WhatsApp.');
+        return;
+      }
+
+      setEvoConnState('connecting');
+      setEvoQrCode(data.qrCode || null);
+      setEvoPairingCode(data.pairingCode || null);
+      flash('QR Code gerado! Escaneie com o WhatsApp no seu celular.');
+    } catch {
+      flashError('Falha ao conectar com a Evolution API.');
+    } finally {
+      setEvoLoading(null);
+    }
+  }
+
+  async function handleLogoutEvolution() {
+    if (!adminToken) return;
+    setEvoLoading('logout');
+    try {
+      const resp = await fetch('/api/admin/evolution/logout', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${adminToken}` },
+      });
+      const data = await resp.json();
+      if (!resp.ok) {
+        flashError(data.error || 'Não foi possível desconectar a instância.');
+        return;
+      }
+      setEvoConnState('close');
+      setEvoQrCode(null);
+      setEvoPairingCode(null);
+      flash('WhatsApp desconectado. Você já pode escanear um novo QR Code.');
+    } catch {
+      flashError('Erro ao desconectar a instância Evolution.');
+    } finally {
+      setEvoLoading(null);
+    }
+  }
+
+  // Check Evolution status automatically when opening the Integrations tab
+  useEffect(() => {
+    if (adminToken && activeTab === 'integrations') {
+      void checkEvolutionStatus(true);
+    }
+  }, [adminToken, activeTab, checkEvolutionStatus]);
+
+  // Auto-poll Evolution connection state every 4s while QR Code is visible
+  useEffect(() => {
+    if (!adminToken || activeTab !== 'integrations' || !evoQrCode) return;
+    const timer = window.setInterval(() => {
+      void checkEvolutionStatus(true);
+    }, 4000);
+    return () => window.clearInterval(timer);
+  }, [adminToken, activeTab, evoQrCode, checkEvolutionStatus]);
 
   const filteredOrders = useMemo(() => {
     const q = orderSearch.trim().toLowerCase();
@@ -1655,6 +1788,182 @@ export function AdminPanel({ onBackToStore, onCatalogMutated }: AdminPanelProps)
                   </div>
                 </div>
               </form>
+
+              {/* Direct WhatsApp QR Code Connection (Evolution API) */}
+              <div className="rounded-xl border border-[#E6E3DD] bg-white p-6">
+                <div className="flex flex-wrap items-start justify-between gap-4 border-b border-[#F2F0EC] pb-4">
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <QrCode className="h-4 w-4 text-[#15803D]" />
+                      <h3 className="text-sm font-semibold text-[#111113]">
+                        Conectar WhatsApp via QR Code (Evolution API)
+                      </h3>
+                    </div>
+                    <p className="mt-1 text-xs text-[#71717A]">
+                      Escaneie o QR Code diretamente por aqui — se a instância ainda não existir na Evolution API, ela será criada automaticamente.
+                    </p>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <span
+                      className={`inline-flex items-center gap-1.5 text-xs font-semibold ${
+                        evoConnState === 'open'
+                          ? 'text-[#15803D]'
+                          : evoConnState === 'connecting'
+                          ? 'text-[#8C6D32]'
+                          : 'text-[#71717A]'
+                      }`}
+                    >
+                      <span
+                        className={`h-2 w-2 rounded-full ${
+                          evoConnState === 'open'
+                            ? 'bg-[#15803D]'
+                            : evoConnState === 'connecting'
+                            ? 'bg-[#C9A96E] animate-pulse'
+                            : 'bg-[#A1A1AA]'
+                        }`}
+                      />
+                      {evoConnState === 'open'
+                        ? 'WhatsApp Conectado'
+                        : evoConnState === 'connecting'
+                        ? 'Aguardando leitura do QR'
+                        : evoConnState === 'not_found'
+                        ? 'Instância ainda não criada'
+                        : evoConnState === 'unconfigured'
+                        ? 'Preencha URL, instância e EVOLUTION_API_KEY'
+                        : 'Desconectado'}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="mt-5 grid grid-cols-1 gap-6 md:grid-cols-12 md:items-center">
+                  {/* Left: Instructions & Controls */}
+                  <div className="space-y-4 md:col-span-7">
+                    {evoConnState === 'open' ? (
+                      <div className="rounded-lg border border-[#BBF7D0] bg-[#F0FDF4] p-4 text-xs text-[#166534]">
+                        <p className="font-semibold">
+                          Instância <code className="font-mono">{intConfig.evolutionInstanceName || 'Evolution'}</code> online e pronta!
+                        </p>
+                        <p className="mt-1 leading-relaxed text-[#15803D]">
+                          Os códigos de login OTP, confirmações de pagamento InfinitePay e rastreios de pedido já estão sendo enviados por este WhatsApp.
+                        </p>
+                      </div>
+                    ) : (
+                      <ol className="space-y-2 text-xs text-[#52525B]">
+                        <li className="flex items-start gap-2">
+                          <span className="font-mono font-bold text-[#111113]">1.</span>
+                          <span>
+                            Preencha acima a <strong>URL da Evolution API</strong> e o <strong>Nome da Instância</strong> (e garanta que <code className="font-mono text-[#111113]">EVOLUTION_API_KEY</code> esteja no <code className="font-mono text-[#111113]">.env</code>).
+                          </span>
+                        </li>
+                        <li className="flex items-start gap-2">
+                          <span className="font-mono font-bold text-[#111113]">2.</span>
+                          <span>
+                            Clique em <strong>Gerar QR Code</strong> abaixo.
+                          </span>
+                        </li>
+                        <li className="flex items-start gap-2">
+                          <span className="font-mono font-bold text-[#111113]">3.</span>
+                          <span>
+                            No celular, abra o <strong>WhatsApp → Dispositivos conectados → Conectar dispositivo</strong> e aponte a câmera para o código ao lado.
+                          </span>
+                        </li>
+                      </ol>
+                    )}
+
+                    {evoPairingCode && (
+                      <div className="rounded-lg border border-[#E6E3DD] bg-[#FAF9F7] px-4 py-3">
+                        <p className="text-[11px] font-medium text-[#71717A]">
+                          Código de pareamento alternativo (WhatsApp)
+                        </p>
+                        <p className="mt-1 font-mono text-lg font-bold tracking-widest text-[#111113] tabular-nums">
+                          {evoPairingCode}
+                        </p>
+                      </div>
+                    )}
+
+                    <div className="flex flex-wrap items-center gap-2.5 pt-1">
+                      {evoConnState !== 'open' && (
+                        <button
+                          type="button"
+                          disabled={evoLoading !== null}
+                          onClick={() => void handleConnectEvolutionQr()}
+                          className="inline-flex h-10 items-center gap-2 rounded-lg bg-[#111113] px-4 text-xs font-semibold text-white transition-colors hover:bg-[#27272A] disabled:opacity-50 whitespace-nowrap"
+                        >
+                          <QrCode className="h-4 w-4 text-[#C9A96E]" />
+                          {evoLoading === 'connect'
+                            ? 'Gerando QR Code...'
+                            : evoQrCode
+                            ? 'Atualizar QR Code'
+                            : 'Gerar QR Code para conectar'}
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        disabled={evoLoading !== null}
+                        onClick={() => void checkEvolutionStatus(false)}
+                        className="inline-flex h-10 items-center gap-1.5 rounded-lg border border-[#D9D5CD] bg-white px-3.5 text-xs font-semibold text-[#111113] transition-colors hover:border-[#111113] disabled:opacity-50 whitespace-nowrap"
+                      >
+                        <RefreshCw
+                          className={`h-3.5 w-3.5 ${evoLoading === 'status' ? 'animate-spin' : ''}`}
+                        />
+                        Verificar status
+                      </button>
+
+                      {evoConnState === 'open' && (
+                        <button
+                          type="button"
+                          disabled={evoLoading !== null}
+                          onClick={() => void handleLogoutEvolution()}
+                          className="inline-flex h-10 items-center gap-1.5 rounded-lg border border-[#FECACA] bg-white px-3.5 text-xs font-semibold text-[#B91C1C] transition-colors hover:bg-[#FEF2F2] disabled:opacity-50 whitespace-nowrap"
+                        >
+                          <WifiOff className="h-3.5 w-3.5" />
+                          {evoLoading === 'logout' ? 'Desconectando...' : 'Desconectar WhatsApp'}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Right: QR Code Scan Frame */}
+                  <div className="flex flex-col items-center justify-center md:col-span-5">
+                    {evoQrCode ? (
+                      <div className="flex flex-col items-center">
+                        <div className="rounded-xl border-2 border-[#111113] bg-white p-3 shadow-sm">
+                          <img
+                            src={evoQrCode}
+                            alt="QR Code WhatsApp Evolution API"
+                            className="h-56 w-56 object-contain"
+                          />
+                        </div>
+                        <p className="mt-2.5 text-center text-[11px] text-[#71717A]">
+                          Verificando leitura automaticamente a cada 4 segundos...
+                        </p>
+                      </div>
+                    ) : evoConnState === 'open' ? (
+                      <div className="flex h-52 w-52 flex-col items-center justify-center rounded-xl border border-[#BBF7D0] bg-[#F0FDF4] p-5 text-center">
+                        <CheckCircle2 className="h-12 w-12 text-[#15803D]" />
+                        <p className="mt-3 text-xs font-semibold text-[#166534]">
+                          Conectado com sucesso
+                        </p>
+                        <p className="mt-1 text-[11px] text-[#15803D]">
+                          Sessão WhatsApp ativa
+                        </p>
+                      </div>
+                    ) : (
+                      <div className="flex h-52 w-52 flex-col items-center justify-center rounded-xl border border-dashed border-[#D9D5CD] bg-[#FAF9F7] p-5 text-center">
+                        <Smartphone className="h-10 w-10 text-[#A1A1AA]" strokeWidth={1.5} />
+                        <p className="mt-3 text-xs font-medium text-[#52525B]">
+                          O QR Code aparecerá aqui
+                        </p>
+                        <p className="mt-1 text-[11px] text-[#A1A1AA]">
+                          Clique em Gerar QR Code
+                        </p>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
 
               {/* Live Evolution API Test Dispatch */}
               <form

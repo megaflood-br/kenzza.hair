@@ -1233,6 +1233,227 @@ async function createServer() {
     res.json({ ok: true });
   });
 
+  function sanitizeQrDataUri(raw: unknown): string | null {
+    if (typeof raw !== 'string') return null;
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    // Allow strictly raster base64 data URIs (never SVG or external URLs)
+    if (/^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=\s]+$/i.test(trimmed)) {
+      return trimmed.replace(/\s+/g, '');
+    }
+    // Some Evolution versions return raw PNG base64 without the data: prefix
+    if (/^[A-Za-z0-9+/=\s]{100,}$/.test(trimmed)) {
+      return `data:image/png;base64,${trimmed.replace(/\s+/g, '')}`;
+    }
+    return null;
+  }
+
+  function extractEvolutionState(payload: Record<string, unknown> | null): 'open' | 'connecting' | 'close' {
+    if (!payload) return 'close';
+    const inst = (payload.instance as Record<string, unknown> | undefined) || payload;
+    const rawState = String(inst.state || inst.status || '').toLowerCase();
+    if (rawState === 'open' || rawState === 'connected') return 'open';
+    if (rawState === 'connecting' || rawState === 'qrcode') return 'connecting';
+    return 'close';
+  }
+
+  async function evolutionRequest(
+    pathname: string,
+    method: 'GET' | 'POST' | 'DELETE' = 'GET',
+    body?: Record<string, unknown>
+  ): Promise<{ ok: boolean; status: number; data: Record<string, unknown> | null }> {
+    const config = getEvolutionConfig();
+    if (!config) {
+      return { ok: false, status: 400, data: null };
+    }
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 10000);
+    try {
+      const response = await fetch(`${config.baseUrl}${pathname}`, {
+        method,
+        signal: controller.signal,
+        headers: {
+          'Content-Type': 'application/json',
+          apikey: config.apiKey,
+        },
+        ...(body ? { body: JSON.stringify(body) } : {}),
+      });
+      let data: Record<string, unknown> | null = null;
+      try {
+        data = (await response.json()) as Record<string, unknown>;
+      } catch {
+        data = null;
+      }
+      return { ok: response.ok, status: response.status, data };
+    } catch {
+      return { ok: false, status: 502, data: null };
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+
+  // Evolution API: live connection status
+  app.get('/api/admin/evolution/status', requireAdmin, async (_req, res) => {
+    const config = getEvolutionConfig();
+    if (!config) {
+      res.json({
+        configured: false,
+        state: 'unconfigured',
+        instanceName: integrationsConfig.evolutionInstanceName || '',
+      });
+      return;
+    }
+
+    const result = await evolutionRequest(
+      `/instance/connectionState/${encodeURIComponent(config.instanceName)}`,
+      'GET'
+    );
+
+    if (result.status === 404) {
+      res.json({
+        configured: true,
+        state: 'not_found',
+        instanceName: config.instanceName,
+      });
+      return;
+    }
+
+    if (!result.ok) {
+      res.status(502).json({
+        error: 'Não foi possível consultar o status na Evolution API. Verifique URL e EVOLUTION_API_KEY.',
+      });
+      return;
+    }
+
+    res.json({
+      configured: true,
+      state: extractEvolutionState(result.data),
+      instanceName: config.instanceName,
+    });
+  });
+
+  // Evolution API: connect instance and return QR Code (auto-creates instance if 404)
+  app.post('/api/admin/evolution/connect', requireAdmin, async (_req, res) => {
+    const config = getEvolutionConfig();
+    if (!config) {
+      res.status(400).json({
+        error:
+          'Configure a URL e o nome da instância da Evolution API acima e defina EVOLUTION_API_KEY no .env do servidor.',
+      });
+      return;
+    }
+
+    // 1. Check current state first so we don't regenerate QR if already open
+    const stateCheck = await evolutionRequest(
+      `/instance/connectionState/${encodeURIComponent(config.instanceName)}`,
+      'GET'
+    );
+
+    if (stateCheck.ok && extractEvolutionState(stateCheck.data) === 'open') {
+      res.json({
+        state: 'open',
+        instanceName: config.instanceName,
+        qrCode: null,
+        pairingCode: null,
+      });
+      return;
+    }
+
+    let payload: Record<string, unknown> | null = null;
+
+    // 2. If instance does not exist yet on Evolution API, create it with qrcode: true
+    if (stateCheck.status === 404) {
+      const created = await evolutionRequest('/instance/create', 'POST', {
+        instanceName: config.instanceName,
+        qrcode: true,
+        integration: 'WHATSAPP-BAILEYS',
+      });
+      if (!created.ok) {
+        res.status(502).json({
+          error:
+            'Não foi possível criar a instância na Evolution API. Confira a URL e EVOLUTION_API_KEY.',
+        });
+        return;
+      }
+      payload = created.data;
+    }
+
+    // 3. Request QR code from /instance/connect/{instance} if create didn't already include one
+    const initialQrContainer = (payload?.qrcode as Record<string, unknown> | undefined) || payload;
+    let qrCode = sanitizeQrDataUri(initialQrContainer?.base64);
+    let pairingCode =
+      typeof initialQrContainer?.pairingCode === 'string' && initialQrContainer.pairingCode.trim()
+        ? initialQrContainer.pairingCode.trim().slice(0, 32)
+        : null;
+
+    if (!qrCode) {
+      const connected = await evolutionRequest(
+        `/instance/connect/${encodeURIComponent(config.instanceName)}`,
+        'GET'
+      );
+      if (!connected.ok) {
+        res.status(502).json({
+          error:
+            'A Evolution API não retornou o QR Code. Verifique se a instância está acessível e a EVOLUTION_API_KEY é válida.',
+        });
+        return;
+      }
+      payload = connected.data;
+      if (extractEvolutionState(payload) === 'open') {
+        res.json({
+          state: 'open',
+          instanceName: config.instanceName,
+          qrCode: null,
+          pairingCode: null,
+        });
+        return;
+      }
+      const qrContainer = (payload?.qrcode as Record<string, unknown> | undefined) || payload;
+      qrCode = sanitizeQrDataUri(qrContainer?.base64);
+      pairingCode =
+        typeof qrContainer?.pairingCode === 'string' && qrContainer.pairingCode.trim()
+          ? qrContainer.pairingCode.trim().slice(0, 32)
+          : pairingCode;
+    }
+
+    if (!qrCode) {
+      res.status(502).json({
+        error:
+          'QR Code ainda não disponível na Evolution API. Aguarde alguns segundos e clique em Gerar QR Code novamente.',
+      });
+      return;
+    }
+
+    res.json({
+      state: 'connecting',
+      instanceName: config.instanceName,
+      qrCode,
+      pairingCode,
+    });
+  });
+
+  // Evolution API: logout / disconnect WhatsApp session
+  app.post('/api/admin/evolution/logout', requireAdmin, async (_req, res) => {
+    const config = getEvolutionConfig();
+    if (!config) {
+      res.status(400).json({ error: 'Evolution API não configurada.' });
+      return;
+    }
+
+    const result = await evolutionRequest(
+      `/instance/logout/${encodeURIComponent(config.instanceName)}`,
+      'DELETE'
+    );
+    if (!result.ok && result.status !== 404) {
+      res.status(502).json({
+        error: 'Não foi possível desconectar a instância na Evolution API.',
+      });
+      return;
+    }
+
+    res.json({ ok: true, state: 'close' });
+  });
+
   // 1. Request Passwordless OTP via WhatsApp or SMS
   app.post('/api/auth/request-otp', async (req, res) => {
     const phone = normalizeBrPhone(req.body?.phone);
