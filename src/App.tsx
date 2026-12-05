@@ -16,6 +16,7 @@ import {
   PRODUCTS,
   PROFESSIONAL_DISCOUNT_RATE,
   formatBRL,
+  resolveVariantPriceCents,
   type AccountProfileType,
   type Product,
   type ProductCategory,
@@ -33,6 +34,7 @@ const HERO_IMAGE = '/src/assets/images/hero_kenzza_salon_1796348734133.jpg';
 
 const CATEGORIES: Array<{ id: 'all' | ProductCategory; label: string }> = [
   { id: 'all', label: 'Todos' },
+  { id: 'home_care', label: 'Home Care' },
   { id: 'tratamentos', label: 'Tratamentos' },
   { id: 'coloracao', label: 'Coloração KColor' },
   { id: 'ecotherapy', label: 'Ecotherapy' },
@@ -548,13 +550,11 @@ export default function App() {
               <div className="mt-8 grid grid-cols-1 gap-7 sm:grid-cols-2 lg:grid-cols-3">
                 {filteredProducts.map((product) => {
                   const defaultVariant = product.variants[0];
-                  const unitPriceCents =
-                    accountProfile === 'professional'
-                      ? Math.round(
-                          defaultVariant.priceCents *
-                            (1 - storeSettings.professionalDiscountRate)
-                        )
-                      : defaultVariant.priceCents;
+                  const unitPriceCents = resolveVariantPriceCents(
+                    defaultVariant,
+                    accountProfile,
+                    storeSettings.professionalDiscountRate
+                  );
                   const pixPriceCents = Math.round(
                     unitPriceCents * (1 - storeSettings.pixDiscountRate)
                   );

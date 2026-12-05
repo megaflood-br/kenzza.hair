@@ -10,6 +10,7 @@ import {
   LogOut,
   MessageCircle,
   Package,
+  Pencil,
   Plus,
   QrCode,
   RefreshCw,
@@ -26,8 +27,9 @@ import {
 } from 'lucide-react';
 import {
   formatBRL,
+  resolveVariantPriceCents,
   type Product,
-  type ProductCategory,
+  type ProductVariant,
 } from '../data/catalog';
 import {
   maskBrPhone,
@@ -37,6 +39,7 @@ import {
   type OrderRecord,
   type StoreSettings,
 } from '../types/store';
+import { AdminProductEditorModal } from './AdminProductEditorModal';
 
 interface AdminPanelProps {
   onBackToStore: () => void;
@@ -127,15 +130,12 @@ export function AdminPanel({ onBackToStore, onCatalogMutated }: AdminPanelProps)
   const [evoPairingCode, setEvoPairingCode] = useState<string | null>(null);
   const [evoLoading, setEvoLoading] = useState<'status' | 'connect' | 'logout' | null>(null);
 
-  // New product form
-  const [showNewProductForm, setShowNewProductForm] = useState(false);
-  const [newProdName, setNewProdName] = useState('');
-  const [newProdLine, setNewProdLine] = useState('Linha Profissional');
-  const [newProdCategory, setNewProdCategory] = useState<ProductCategory>('tratamentos');
-  const [newProdVariantLabel, setNewProdVariantLabel] = useState('300 ml');
-  const [newProdPriceReais, setNewProdPriceReais] = useState('89.90');
-  const [newProdSku, setNewProdSku] = useState('');
-  const [newProdDesc, setNewProdDesc] = useState('');
+  // Product editor modal state (create or edit)
+  const [productEditorState, setProductEditorState] = useState<{
+    open: boolean;
+    product: Product | null;
+    variant: ProductVariant | null;
+  }>({ open: false, product: null, variant: null });
 
   function flash(msg: string) {
     setErrorBanner(null);
@@ -376,46 +376,6 @@ export function AdminPanel({ onBackToStore, onCatalogMutated }: AdminPanelProps)
       );
       if (resp.ok) {
         flash('Produto atualizado na loja.');
-        onCatalogMutated();
-        await loadAllAdminData(adminToken);
-      }
-    } finally {
-      setSavingKey(null);
-    }
-  }
-
-  async function handleCreateProduct(e: FormEvent) {
-    e.preventDefault();
-    if (!adminToken) return;
-    const parsedReais = Number(newProdPriceReais.replace(',', '.'));
-    if (!newProdName.trim() || !Number.isFinite(parsedReais) || parsedReais < 1) {
-      flashError('Preencha nome e preço válido para cadastrar o produto.');
-      return;
-    }
-    setSavingKey('new-product');
-    try {
-      const resp = await fetch('/api/admin/catalog', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${adminToken}`,
-        },
-        body: JSON.stringify({
-          name: newProdName.trim(),
-          line: newProdLine.trim(),
-          category: newProdCategory,
-          variantLabel: newProdVariantLabel.trim(),
-          sku: newProdSku.trim() || undefined,
-          shortDescription: newProdDesc.trim(),
-          priceCents: Math.round(parsedReais * 100),
-        }),
-      });
-      if (resp.ok) {
-        setNewProdName('');
-        setNewProdSku('');
-        setNewProdDesc('');
-        setShowNewProductForm(false);
-        flash('Novo produto publicado no catálogo.');
         onCatalogMutated();
         await loadAllAdminData(adminToken);
       }
@@ -1261,16 +1221,17 @@ export function AdminPanel({ onBackToStore, onCatalogMutated }: AdminPanelProps)
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <h2 className="text-base font-semibold text-[#111113]">
-                    Catálogo, Preços e Estoque
+                    Catálogo, Preços, Medidas e Estoque
                   </h2>
                   <p className="text-xs text-[#71717A]">
-                    Edite preços base (Consumidor) — a tabela Salão Pro (-
-                    {Math.round(settings.professionalDiscountRate * 100)}%) recalcula automaticamente.
+                    Cadastre ou edite produtos com EAN, SKU, Preço Distribuidor, estoque, imagem, logística de frete e descrição completa.
                   </p>
                 </div>
                 <button
                   type="button"
-                  onClick={() => setShowNewProductForm((v) => !v)}
+                  onClick={() =>
+                    setProductEditorState({ open: true, product: null, variant: null })
+                  }
                   className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#111113] px-4 text-xs font-semibold text-white hover:bg-[#27272A] whitespace-nowrap"
                 >
                   <Plus className="h-4 w-4" />
@@ -1278,118 +1239,49 @@ export function AdminPanel({ onBackToStore, onCatalogMutated }: AdminPanelProps)
                 </button>
               </div>
 
-              {showNewProductForm && (
-                <form
-                  onSubmit={handleCreateProduct}
-                  className="rounded-xl border border-[#D8C7A4] bg-white p-5"
-                >
-                  <h3 className="text-sm font-semibold text-[#111113]">
-                    Cadastrar novo produto K'enzza
-                  </h3>
-                  <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-3">
-                    <input
-                      type="text"
-                      required
-                      placeholder="Nome do produto (ex: Máscara Detox 500g)"
-                      value={newProdName}
-                      onChange={(e) => setNewProdName(e.target.value)}
-                      className="rounded-lg border border-[#D9D5CD] px-3 py-2 text-xs focus:border-[#111113] focus:outline-none sm:col-span-2"
-                    />
-                    <select
-                      value={newProdCategory}
-                      onChange={(e) => setNewProdCategory(e.target.value as ProductCategory)}
-                      className="rounded-lg border border-[#D9D5CD] bg-white px-3 py-2 text-xs focus:border-[#111113] focus:outline-none"
-                    >
-                      <option value="tratamentos">Tratamentos</option>
-                      <option value="coloracao">Coloração KColor</option>
-                      <option value="ecotherapy">Ecotherapy</option>
-                      <option value="finalizadores">Finalizadores</option>
-                    </select>
-                    <input
-                      type="text"
-                      placeholder="Linha (ex: Engenharia Capilar)"
-                      value={newProdLine}
-                      onChange={(e) => setNewProdLine(e.target.value)}
-                      className="rounded-lg border border-[#D9D5CD] px-3 py-2 text-xs focus:border-[#111113] focus:outline-none"
-                    />
-                    <input
-                      type="text"
-                      placeholder="Apresentação (ex: 500 ml)"
-                      value={newProdVariantLabel}
-                      onChange={(e) => setNewProdVariantLabel(e.target.value)}
-                      className="rounded-lg border border-[#D9D5CD] px-3 py-2 text-xs focus:border-[#111113] focus:outline-none"
-                    />
-                    <input
-                      type="text"
-                      required
-                      placeholder="Preço R$ (ex: 89.90)"
-                      value={newProdPriceReais}
-                      onChange={(e) => setNewProdPriceReais(e.target.value)}
-                      className="rounded-lg border border-[#D9D5CD] px-3 py-2 font-mono text-xs tabular-nums focus:border-[#111113] focus:outline-none"
-                    />
-                    <input
-                      type="text"
-                      placeholder="SKU opcional (ex: KNZ-DTX-500)"
-                      value={newProdSku}
-                      onChange={(e) => setNewProdSku(e.target.value)}
-                      className="rounded-lg border border-[#D9D5CD] px-3 py-2 font-mono text-xs focus:border-[#111113] focus:outline-none"
-                    />
-                    <input
-                      type="text"
-                      placeholder="Descrição curta do produto"
-                      value={newProdDesc}
-                      onChange={(e) => setNewProdDesc(e.target.value)}
-                      className="rounded-lg border border-[#D9D5CD] px-3 py-2 text-xs focus:border-[#111113] focus:outline-none sm:col-span-2"
-                    />
-                  </div>
-                  <div className="mt-4 flex justify-end gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setShowNewProductForm(false)}
-                      className="rounded-lg border border-[#D9D5CD] px-4 py-2 text-xs font-medium text-[#52525B]"
-                    >
-                      Cancelar
-                    </button>
-                    <button
-                      type="submit"
-                      disabled={savingKey === 'new-product'}
-                      className="rounded-lg bg-[#111113] px-4 py-2 text-xs font-semibold text-white"
-                    >
-                      {savingKey === 'new-product' ? 'Publicando...' : 'Publicar na loja'}
-                    </button>
-                  </div>
-                </form>
-              )}
-
               <div className="overflow-x-auto rounded-xl border border-[#E6E3DD] bg-white">
                 <table className="w-full border-collapse text-left text-xs">
                   <thead>
                     <tr className="border-b border-[#E6E3DD] bg-[#FAF9F7] text-[#52525B]">
-                      <th className="px-4 py-3 font-semibold">Produto / Variação</th>
-                      <th className="px-4 py-3 font-semibold">SKU</th>
-                      <th className="px-4 py-3 font-semibold">Preço Base (R$)</th>
-                      <th className="px-4 py-3 text-right font-semibold">Salão Pro</th>
+                      <th className="px-4 py-3 font-semibold">Produto / Categoria</th>
+                      <th className="px-4 py-3 font-semibold">SKU / EAN</th>
+                      <th className="px-4 py-3 font-semibold">Consumidor (R$)</th>
+                      <th className="px-4 py-3 text-right font-semibold">Distribuidor</th>
                       <th className="px-4 py-3 font-semibold">Estoque</th>
-                      <th className="px-4 py-3 text-right font-semibold">Ação</th>
+                      <th className="px-4 py-3 text-right font-semibold">Ações</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#F2F0EC]">
                     {products.flatMap((product) =>
                       product.variants.map((variant) => {
                         const key = `${product.id}:${variant.id}`;
-                        const draftReais = Number((priceDrafts[key] || '0').replace(',', '.'));
-                        const proPreviewCents = Math.round(
-                          (Number.isFinite(draftReais) ? draftReais * 100 : variant.priceCents) *
-                            (1 - settings.professionalDiscountRate)
+                        const proPreviewCents = resolveVariantPriceCents(
+                          variant,
+                          'professional',
+                          settings.professionalDiscountRate
                         );
                         return (
                           <tr key={key} className="hover:bg-[#FAF9F7]">
                             <td className="px-4 py-3">
-                              <p className="font-semibold text-[#111113]">{product.name}</p>
-                              <p className="text-[11px] text-[#71717A]">{variant.label}</p>
+                              <div className="flex items-center gap-3">
+                                <img
+                                  src={product.image}
+                                  alt={product.name}
+                                  className="h-10 w-10 shrink-0 rounded-md border border-[#E6E3DD] bg-[#FAF9F7] object-contain p-0.5"
+                                />
+                                <div className="min-w-0">
+                                  <p className="font-semibold text-[#111113]">{product.name}</p>
+                                  <p className="text-[11px] text-[#71717A]">
+                                    {product.categoryLabel} · {variant.label}
+                                  </p>
+                                </div>
+                              </div>
                             </td>
                             <td className="px-4 py-3 font-mono text-[11px] text-[#52525B]">
-                              {variant.sku}
+                              <p>{variant.sku}</p>
+                              {variant.ean && (
+                                <p className="text-[10px] text-[#A1A1AA]">EAN {variant.ean}</p>
+                              )}
                             </td>
                             <td className="px-4 py-3">
                               <input
@@ -1421,7 +1313,10 @@ export function AdminPanel({ onBackToStore, onCatalogMutated }: AdminPanelProps)
                               >
                                 {variant.inStock ? (
                                   <>
-                                    <CheckCircle2 className="h-3.5 w-3.5" /> Em estoque
+                                    <CheckCircle2 className="h-3.5 w-3.5" />
+                                    {variant.stockQuantity !== undefined
+                                      ? `${variant.stockQuantity} un.`
+                                      : 'Em estoque'}
                                   </>
                                 ) : (
                                   <>
@@ -1431,20 +1326,36 @@ export function AdminPanel({ onBackToStore, onCatalogMutated }: AdminPanelProps)
                               </button>
                             </td>
                             <td className="px-4 py-3 text-right">
-                              <button
-                                type="button"
-                                disabled={savingKey === key}
-                                onClick={() =>
-                                  void handleSaveVariant(
-                                    product.id,
-                                    variant.id,
-                                    variant.inStock
-                                  )
-                                }
-                                className="rounded-md bg-[#111113] px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-[#27272A] disabled:opacity-50"
-                              >
-                                {savingKey === key ? '...' : 'Salvar'}
-                              </button>
+                              <div className="inline-flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setProductEditorState({
+                                      open: true,
+                                      product,
+                                      variant,
+                                    })
+                                  }
+                                  className="inline-flex h-7 items-center gap-1 rounded-md border border-[#D9D5CD] bg-white px-2.5 text-[11px] font-semibold text-[#111113] hover:border-[#111113]"
+                                >
+                                  <Pencil className="h-3 w-3" />
+                                  Editar
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={savingKey === key}
+                                  onClick={() =>
+                                    void handleSaveVariant(
+                                      product.id,
+                                      variant.id,
+                                      variant.inStock
+                                    )
+                                  }
+                                  className="h-7 rounded-md bg-[#111113] px-2.5 text-[11px] font-semibold text-white hover:bg-[#27272A] disabled:opacity-50"
+                                >
+                                  {savingKey === key ? '...' : 'Salvar'}
+                                </button>
+                              </div>
                             </td>
                           </tr>
                         );
@@ -1453,6 +1364,28 @@ export function AdminPanel({ onBackToStore, onCatalogMutated }: AdminPanelProps)
                   </tbody>
                 </table>
               </div>
+
+              {productEditorState.open && adminToken && (
+                <AdminProductEditorModal
+                  adminToken={adminToken}
+                  product={productEditorState.product}
+                  variant={productEditorState.variant}
+                  professionalDiscountRate={settings.professionalDiscountRate}
+                  onClose={() =>
+                    setProductEditorState({ open: false, product: null, variant: null })
+                  }
+                  onSaved={(msg) => {
+                    flash(msg);
+                    onCatalogMutated();
+                    void loadAllAdminData(adminToken);
+                  }}
+                  onDeleted={() => {
+                    flash('Produto removido do catálogo.');
+                    onCatalogMutated();
+                    void loadAllAdminData(adminToken);
+                  }}
+                />
+              )}
             </div>
           )}
 

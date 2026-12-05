@@ -5,11 +5,13 @@ import {
   PIX_DISCOUNT_RATE,
   PROFESSIONAL_DISCOUNT_RATE,
   formatBRL,
+  resolveVariantPriceCents,
   type AccountProfileType,
   type Product,
 } from '../data/catalog';
 import type { StoreSettings } from '../types/store';
 import { ProductMedia } from './ProductMedia';
+import { SafeRichText } from './SafeRichText';
 
 interface ProductDetailModalProps {
   product: Product;
@@ -36,10 +38,11 @@ export function ProductDetailModal({
 
   const selectedVariant =
     product.variants.find((v) => v.id === selectedVariantId) || product.variants[0];
-  const unitPriceCents =
-    accountProfile === 'professional'
-      ? Math.round(selectedVariant.priceCents * (1 - proDiscountRate))
-      : selectedVariant.priceCents;
+  const unitPriceCents = resolveVariantPriceCents(
+    selectedVariant,
+    accountProfile,
+    proDiscountRate
+  );
   const pixPriceCents = Math.round(unitPriceCents * (1 - pixDiscountRate));
   const installmentCents = Math.round(unitPriceCents / maxInstallments);
 
@@ -86,6 +89,12 @@ export function ProductDetailModal({
                   <span>{product.line}</span>
                   <span aria-hidden="true">·</span>
                   <span className="tabular-nums">SKU {selectedVariant.sku}</span>
+                  {selectedVariant.ean && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span className="tabular-nums">EAN {selectedVariant.ean}</span>
+                    </>
+                  )}
                 </div>
                 <h2
                   id="pdp-title"
@@ -93,9 +102,16 @@ export function ProductDetailModal({
                 >
                   {product.name}
                 </h2>
-                <p className="mt-2.5 text-sm leading-relaxed text-[#52525B]">
-                  {product.description}
-                </p>
+                {product.detailedDescription ? (
+                  <SafeRichText
+                    html={product.detailedDescription}
+                    className="mt-3 text-sm leading-relaxed text-[#52525B]"
+                  />
+                ) : (
+                  <p className="mt-2.5 text-sm leading-relaxed text-[#52525B]">
+                    {product.description}
+                  </p>
+                )}
               </div>
 
               {/* Price block */}
@@ -136,10 +152,11 @@ export function ProductDetailModal({
                 <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                   {product.variants.map((variant) => {
                     const isSelected = variant.id === selectedVariant.id;
-                    const vPrice =
-                      accountProfile === 'professional'
-                        ? Math.round(variant.priceCents * (1 - proDiscountRate))
-                        : variant.priceCents;
+                    const vPrice = resolveVariantPriceCents(
+                      variant,
+                      accountProfile,
+                      proDiscountRate
+                    );
                     return (
                       <button
                         key={variant.id}

@@ -10,9 +10,11 @@ import {
   PRODUCTS,
   PROFESSIONAL_DISCOUNT_RATE,
   formatBRL,
+  resolveVariantPriceCents,
   type AccountProfileType,
   type Product,
   type ProductCategory,
+  type ProductVariant,
 } from './src/data/catalog.ts';
 
 dotenv.config();
@@ -114,6 +116,7 @@ const orders = new Map<string, OrderRecord>();
 // Fixed server-side persistence path for NON-SECRET operational config only
 // (never stores API keys, tokens, or passwords on disk)
 const DATA_DIR = path.resolve(__dirname, 'data');
+const UPLOADS_DIR = path.resolve(DATA_DIR, 'uploads');
 const STORE_CONFIG_PATH = path.resolve(DATA_DIR, 'store-config.json');
 
 interface StoreSettingsState {
@@ -300,13 +303,106 @@ function findLiveCatalogVariant(productId: string, variantId: string) {
 }
 
 function getLiveUnitPriceCents(
-  basePriceCents: number,
+  variant: Pick<ProductVariant, 'priceCents' | 'distributorPriceCents'>,
   profile: AccountProfileType
 ): number {
-  if (profile === 'professional') {
-    return Math.round(basePriceCents * (1 - storeSettings.professionalDiscountRate));
+  return resolveVariantPriceCents(variant, profile, storeSettings.professionalDiscountRate);
+}
+
+function sanitizeRichTextHtml(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim().slice(0, 12000);
+  if (!trimmed) return '';
+  // Strip script/style blocks completely first
+  let cleaned = trimmed
+    .replace(/<(script|style|iframe|object|embed|svg)[^>]*>[\s\S]*?<\/\1>/gi, '')
+    .replace(/<!--[\s\S]*?-->/g, '');
+  // Keep only allowlisted formatting tags with ALL attributes stripped
+  const allowedTags = new Set([
+    'p',
+    'br',
+    'b',
+    'strong',
+    'i',
+    'em',
+    'u',
+    'h2',
+    'h3',
+    'h4',
+    'ul',
+    'ol',
+    'li',
+    'div',
+  ]);
+  cleaned = cleaned.replace(/<\/?([a-zA-Z0-9]+)(?:\s[^>]*)?>/g, (match, tagName: string) => {
+    const lower = tagName.toLowerCase();
+    if (!allowedTags.has(lower)) return '';
+    const isClosing = match.startsWith('</');
+    if (lower === 'br') return '<br />';
+    return isClosing ? `</${lower}>` : `<${lower}>`;
+  });
+  return cleaned;
+}
+
+function stripHtmlTags(html: string): string {
+  return html
+    .replace(/<br\s*\/?>/gi, ' ')
+    .replace(/<\/(p|div|li|h2|h3|h4)>/gi, ' ')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function isAllowedProductImageUrl(value: unknown): value is string {
+  if (typeof value !== 'string') return false;
+  const v = value.trim();
+  if (!v || v.length > 500) return false;
+  if (/^\/uploads\/[0-9a-f-]{36}\.(png|jpg|webp)$/.test(v)) return true;
+  if (/^\/(src\/assets|assets)\/[a-zA-Z0-9._/-]+\.(png|jpg|jpeg|webp)$/.test(v) && !v.includes('..')) {
+    return true;
   }
-  return basePriceCents;
+  if (isSafeHttpsUrl(v)) {
+    try {
+      const parsed = new URL(v);
+      return !isPrivateOrLoopbackHost(parsed.hostname);
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+function detectImageExtensionFromMagicBytes(buf: Buffer): 'png' | 'jpg' | 'webp' | null {
+  if (buf.length < 12) return null;
+  // PNG: 89 50 4E 47 0D 0A 1A 0A
+  if (
+    buf[0] === 0x89 &&
+    buf[1] === 0x50 &&
+    buf[2] === 0x4e &&
+    buf[3] === 0x47 &&
+    buf[4] === 0x0d &&
+    buf[5] === 0x0a &&
+    buf[6] === 0x1a &&
+    buf[7] === 0x0a
+  ) {
+    return 'png';
+  }
+  // JPEG: FF D8 FF
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
+    return 'jpg';
+  }
+  // WEBP: RIFF....WEBP
+  if (
+    buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
+    buf.subarray(8, 12).toString('ascii') === 'WEBP'
+  ) {
+    return 'webp';
+  }
+  return null;
 }
 
 function isEnvAdminPasswordSet(): boolean {
@@ -682,6 +778,75 @@ function isSafeHttpsUrl(value: unknown): value is string {
 async function createServer() {
   const app = express();
   app.set('trust proxy', 1);
+
+  // Serve uploaded product images safely (strict UUID filename + nosniff)
+  app.get('/uploads/:filename', (req, res) => {
+    const filename = String(req.params.filename || '');
+    if (!/^[0-9a-f-]{36}\.(png|jpg|webp)$/.test(filename)) {
+      res.status(404).end();
+      return;
+    }
+    const targetPath = path.resolve(UPLOADS_DIR, filename);
+    if (!targetPath.startsWith(UPLOADS_DIR + path.sep) || !fs.existsSync(targetPath)) {
+      res.status(404).end();
+      return;
+    }
+    const mime = filename.endsWith('.png')
+      ? 'image/png'
+      : filename.endsWith('.webp')
+      ? 'image/webp'
+      : 'image/jpeg';
+    res.setHeader('Content-Type', mime);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+    res.sendFile(targetPath);
+  });
+
+  // Dedicated route-level 5MB JSON limit ONLY for authenticated product image uploads
+  app.post(
+    '/api/admin/upload-image',
+    requireAdmin,
+    express.json({ limit: '5mb' }),
+    (req, res) => {
+      const dataUrl = typeof req.body?.dataUrl === 'string' ? req.body.dataUrl.trim() : '';
+      const match = /^data:image\/(png|jpeg|jpg|webp);base64,([A-Za-z0-9+/=\s]+)$/i.exec(dataUrl);
+      if (!match) {
+        res.status(400).json({
+          error: 'Envie uma imagem válida nos formatos PNG, JPG ou WEBP.',
+        });
+        return;
+      }
+
+      const buffer = Buffer.from(match[2].replace(/\s+/g, ''), 'base64');
+      if (buffer.length === 0 || buffer.length > 3 * 1024 * 1024) {
+        res.status(400).json({ error: 'A imagem deve ter no máximo 3 MB.' });
+        return;
+      }
+
+      const detectedExt = detectImageExtensionFromMagicBytes(buffer);
+      if (!detectedExt) {
+        res.status(400).json({
+          error: 'Arquivo inválido. Apenas imagens PNG, JPEG ou WEBP são aceitas.',
+        });
+        return;
+      }
+
+      try {
+        fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+        const filename = `${crypto.randomUUID()}.${detectedExt}`;
+        const destPath = path.resolve(UPLOADS_DIR, filename);
+        if (!destPath.startsWith(UPLOADS_DIR + path.sep)) {
+          res.status(400).json({ error: 'Caminho de arquivo inválido.' });
+          return;
+        }
+        fs.writeFileSync(destPath, buffer);
+        res.json({ url: `/uploads/${filename}` });
+      } catch {
+        res.status(500).json({ error: 'Não foi possível salvar a imagem no servidor.' });
+      }
+    }
+  );
+
   app.use(express.json({ limit: '100kb' }));
 
   // Safe integration status (booleans only, never secrets)
@@ -955,33 +1120,103 @@ async function createServer() {
     }
   );
 
+  const VALID_PRODUCT_CATEGORIES: Record<string, { id: ProductCategory; label: string }> = {
+    home_care: { id: 'home_care', label: 'Home Care' },
+    tratamentos: { id: 'tratamentos', label: 'Tratamentos' },
+    coloracao: { id: 'coloracao', label: 'Coloração KColor' },
+    ecotherapy: { id: 'ecotherapy', label: 'Ecotherapy' },
+    finalizadores: { id: 'finalizadores', label: 'Finalizadores' },
+  };
+
+  const DEFAULT_CATEGORY_IMAGES: Record<ProductCategory, string> = {
+    home_care: '/src/assets/images/product_ecotherapy_duo_1796348740110.jpg',
+    tratamentos: '/src/assets/images/product_all_impact_1796348738492.jpg',
+    coloracao: '/src/assets/images/product_kcolor_tube_1796348737843.jpg',
+    ecotherapy: '/src/assets/images/product_ecotherapy_duo_1796348740110.jpg',
+    finalizadores: '/src/assets/images/product_absolut_fluido_1796348738034.jpg',
+  };
+
+  function parseOptionalDimension(raw: unknown, max: number): number | undefined {
+    if (raw === undefined || raw === null || raw === '') return undefined;
+    const num = Number(String(raw).replace(',', '.'));
+    if (!Number.isFinite(num) || num < 0 || num > max) return undefined;
+    return Math.round(num * 1000) / 1000;
+  }
+
   app.post('/api/admin/catalog', requireAdmin, (req, res) => {
-    const name = String(req.body?.name || '').trim().slice(0, 100);
+    const name = String(req.body?.name || '').trim().slice(0, 120);
     const line = String(req.body?.line || 'Linha Profissional').trim().slice(0, 60);
-    const rawCategory = String(req.body?.category || 'tratamentos');
-    const validCategories: Record<string, { id: ProductCategory; label: string }> = {
-      tratamentos: { id: 'tratamentos', label: 'Tratamentos' },
-      coloracao: { id: 'coloracao', label: 'Coloração KColor' },
-      ecotherapy: { id: 'ecotherapy', label: 'Ecotherapy' },
-      finalizadores: { id: 'finalizadores', label: 'Finalizadores' },
-    };
-    const cat = validCategories[rawCategory] || validCategories.tratamentos;
-    const shortDescription = String(req.body?.shortDescription || '').trim().slice(0, 220);
-    const variantLabel = String(req.body?.variantLabel || '300 ml').trim().slice(0, 60);
+    const rawCategory = String(req.body?.category || 'home_care');
+    const cat = VALID_PRODUCT_CATEGORIES[rawCategory] || VALID_PRODUCT_CATEGORIES.home_care;
+    const variantLabel = String(req.body?.variantLabel || 'Unidade').trim().slice(0, 60);
     const sku = String(req.body?.sku || `KNZ-${Date.now().toString(36).toUpperCase()}`)
       .trim()
       .toUpperCase()
-      .slice(0, 24);
-    const priceCents = Number(req.body?.priceCents);
+      .slice(0, 32);
+    const ean = String(req.body?.ean || '')
+      .replace(/[^0-9A-Za-z-]/g, '')
+      .slice(0, 20);
+    const distributorPriceRaw =
+      req.body?.distributorPriceCents !== undefined && req.body?.distributorPriceCents !== null
+        ? Number(req.body.distributorPriceCents)
+        : undefined;
+    const consumerPriceRaw =
+      req.body?.priceCents !== undefined && req.body?.priceCents !== null
+        ? Number(req.body.priceCents)
+        : undefined;
 
-    if (name.length < 3) {
-      res.status(400).json({ error: 'Informe um nome de produto válido.' });
+    let distributorPriceCents: number | undefined;
+    if (
+      distributorPriceRaw !== undefined &&
+      Number.isInteger(distributorPriceRaw) &&
+      distributorPriceRaw >= 100 &&
+      distributorPriceRaw <= 100_000_00
+    ) {
+      distributorPriceCents = distributorPriceRaw;
+    }
+
+    let priceCents =
+      consumerPriceRaw !== undefined &&
+      Number.isInteger(consumerPriceRaw) &&
+      consumerPriceRaw >= 100 &&
+      consumerPriceRaw <= 100_000_00
+        ? consumerPriceRaw
+        : distributorPriceCents
+        ? Math.round(
+            distributorPriceCents / Math.max(0.4, 1 - storeSettings.professionalDiscountRate)
+          )
+        : 0;
+
+    if (name.length < 2) {
+      res.status(400).json({ error: 'Informe o nome do produto.' });
       return;
     }
     if (!Number.isInteger(priceCents) || priceCents < 100 || priceCents > 100_000_00) {
-      res.status(400).json({ error: 'Informe um preço válido.' });
+      res.status(400).json({ error: 'Informe um preço válido (Distribuidor ou Consumidor).' });
       return;
     }
+
+    const rawStock = req.body?.stockQuantity;
+    const stockQuantity =
+      rawStock !== undefined && rawStock !== '' && Number.isInteger(Number(rawStock))
+        ? Math.max(0, Math.min(100_000, Number(rawStock)))
+        : 10;
+
+    const detailedDescription = sanitizeRichTextHtml(req.body?.detailedDescription);
+    const plainFromDetailed = stripHtmlTags(detailedDescription);
+    const shortDescription =
+      String(req.body?.shortDescription || '').trim().slice(0, 220) ||
+      plainFromDetailed.slice(0, 180) ||
+      "Fórmula profissional K'enzza Hair Professional de alta performance.";
+
+    const weightKg = parseOptionalDimension(req.body?.weightKg, 100);
+    const widthCm = parseOptionalDimension(req.body?.widthCm, 300);
+    const heightCm = parseOptionalDimension(req.body?.heightCm, 300);
+    const lengthCm = parseOptionalDimension(req.body?.lengthCm, 300);
+
+    const image = isAllowedProductImageUrl(req.body?.image)
+      ? req.body.image.trim()
+      : DEFAULT_CATEGORY_IMAGES[cat.id];
 
     const slugBase = name
       .toLowerCase()
@@ -991,13 +1226,6 @@ async function createServer() {
       .replace(/^-|-$/g, '');
     const id = `${slugBase || 'produto'}-${crypto.randomBytes(2).toString('hex')}`;
 
-    const categoryImages: Record<ProductCategory, string> = {
-      tratamentos: '/src/assets/images/product_all_impact_1796348738492.jpg',
-      coloracao: '/src/assets/images/product_kcolor_tube_1796348737843.jpg',
-      ecotherapy: '/src/assets/images/product_ecotherapy_duo_1796348740110.jpg',
-      finalizadores: '/src/assets/images/product_absolut_fluido_1796348738034.jpg',
-    };
-
     const newProduct: Product = {
       id,
       slug: id,
@@ -1005,25 +1233,31 @@ async function createServer() {
       line,
       category: cat.id,
       categoryLabel: cat.label,
-      shortDescription:
-        shortDescription || 'Fórmula profissional K\'enzza Hair Professional de alta performance.',
-      description:
-        shortDescription || 'Desenvolvido para resultados de salão com máxima performance e brilho.',
+      shortDescription,
+      description: plainFromDetailed || shortDescription,
+      ...(detailedDescription ? { detailedDescription } : {}),
       highlights: [
-        'Qualidade profissional K\'enzza Hair Professional',
-        'Disponível para consumidor final e tabela Salão Pro',
+        "Qualidade profissional K'enzza Hair Professional",
+        'Disponível para consumidor final e tabela Salão / Distribuidor',
       ],
-      usage: 'Aplicar conforme recomendação técnica profissional K\'enzza.',
-      image: categoryImages[cat.id],
+      usage: "Aplicar conforme recomendação técnica profissional K'enzza.",
+      image,
       tag: 'Lançamento',
+      ...(weightKg !== undefined ? { weightKg } : {}),
+      ...(widthCm !== undefined ? { widthCm } : {}),
+      ...(heightCm !== undefined ? { heightCm } : {}),
+      ...(lengthCm !== undefined ? { lengthCm } : {}),
       variants: [
         {
           id: `${id}-default`,
           label: variantLabel,
-          detail: 'Apresentação oficial K\'enzza',
+          detail: "Apresentação oficial K'enzza",
           priceCents,
+          ...(distributorPriceCents ? { distributorPriceCents } : {}),
           sku,
-          inStock: true,
+          ...(ean ? { ean } : {}),
+          stockQuantity,
+          inStock: stockQuantity > 0,
         },
       ],
     };
@@ -1031,6 +1265,135 @@ async function createServer() {
     catalogProducts.unshift(newProduct);
     savePersistedStoreConfig();
     res.status(201).json({ product: newProduct });
+  });
+
+  app.put('/api/admin/catalog/:productId', requireAdmin, (req, res) => {
+    const productId = String(req.params.productId || '').trim();
+    const product = catalogProducts.find((p) => p.id === productId);
+    if (!product) {
+      res.status(404).json({ error: 'Produto não encontrado.' });
+      return;
+    }
+
+    const name = String(req.body?.name || '').trim().slice(0, 120);
+    if (name.length < 2) {
+      res.status(400).json({ error: 'Informe um nome de produto válido.' });
+      return;
+    }
+
+    const rawCategory = String(req.body?.category || product.category);
+    const cat = VALID_PRODUCT_CATEGORIES[rawCategory] || {
+      id: product.category,
+      label: product.categoryLabel,
+    };
+
+    const variantId =
+      typeof req.body?.variantId === 'string' && req.body.variantId
+        ? req.body.variantId
+        : product.variants[0]?.id;
+    const targetVariant =
+      product.variants.find((v) => v.id === variantId) || product.variants[0];
+
+    const distributorPriceRaw =
+      req.body?.distributorPriceCents !== undefined && req.body?.distributorPriceCents !== null
+        ? Number(req.body.distributorPriceCents)
+        : undefined;
+    const consumerPriceRaw =
+      req.body?.priceCents !== undefined && req.body?.priceCents !== null
+        ? Number(req.body.priceCents)
+        : undefined;
+
+    if (
+      consumerPriceRaw !== undefined &&
+      (!Number.isInteger(consumerPriceRaw) ||
+        consumerPriceRaw < 100 ||
+        consumerPriceRaw > 100_000_00)
+    ) {
+      res.status(400).json({ error: 'Preço consumidor inválido.' });
+      return;
+    }
+    if (
+      distributorPriceRaw !== undefined &&
+      distributorPriceRaw !== 0 &&
+      (!Number.isInteger(distributorPriceRaw) ||
+        distributorPriceRaw < 100 ||
+        distributorPriceRaw > 100_000_00)
+    ) {
+      res.status(400).json({ error: 'Preço distribuidor inválido.' });
+      return;
+    }
+
+    product.name = name;
+    product.category = cat.id;
+    product.categoryLabel = cat.label;
+    if (typeof req.body?.line === 'string' && req.body.line.trim()) {
+      product.line = req.body.line.trim().slice(0, 60);
+    }
+
+    if (isAllowedProductImageUrl(req.body?.image)) {
+      product.image = req.body.image.trim();
+    }
+
+    if (req.body?.detailedDescription !== undefined) {
+      const sanitized = sanitizeRichTextHtml(req.body.detailedDescription);
+      product.detailedDescription = sanitized || undefined;
+      const plain = stripHtmlTags(sanitized);
+      if (plain) {
+        product.description = plain;
+        product.shortDescription = plain.slice(0, 180);
+      }
+    }
+
+    product.weightKg = parseOptionalDimension(req.body?.weightKg, 100);
+    product.widthCm = parseOptionalDimension(req.body?.widthCm, 300);
+    product.heightCm = parseOptionalDimension(req.body?.heightCm, 300);
+    product.lengthCm = parseOptionalDimension(req.body?.lengthCm, 300);
+
+    if (targetVariant) {
+      if (typeof req.body?.sku === 'string' && req.body.sku.trim()) {
+        targetVariant.sku = req.body.sku.trim().toUpperCase().slice(0, 32);
+      }
+      if (typeof req.body?.ean === 'string') {
+        const cleanedEan = req.body.ean.replace(/[^0-9A-Za-z-]/g, '').slice(0, 20);
+        targetVariant.ean = cleanedEan || undefined;
+      }
+      if (typeof req.body?.variantLabel === 'string' && req.body.variantLabel.trim()) {
+        targetVariant.label = req.body.variantLabel.trim().slice(0, 60);
+      }
+      if (distributorPriceRaw !== undefined) {
+        targetVariant.distributorPriceCents =
+          distributorPriceRaw >= 100 ? distributorPriceRaw : undefined;
+      }
+      if (consumerPriceRaw !== undefined) {
+        targetVariant.priceCents = consumerPriceRaw;
+      } else if (distributorPriceRaw && distributorPriceRaw >= 100 && !targetVariant.priceCents) {
+        targetVariant.priceCents = Math.round(
+          distributorPriceRaw / Math.max(0.4, 1 - storeSettings.professionalDiscountRate)
+        );
+      }
+      if (req.body?.stockQuantity !== undefined && req.body?.stockQuantity !== '') {
+        const sq = Number(req.body.stockQuantity);
+        if (Number.isInteger(sq) && sq >= 0 && sq <= 100_000) {
+          targetVariant.stockQuantity = sq;
+          targetVariant.inStock = sq > 0;
+        }
+      }
+    }
+
+    savePersistedStoreConfig();
+    res.json({ product });
+  });
+
+  app.delete('/api/admin/catalog/:productId', requireAdmin, (req, res) => {
+    const productId = String(req.params.productId || '').trim();
+    const index = catalogProducts.findIndex((p) => p.id === productId);
+    if (index === -1) {
+      res.status(404).json({ error: 'Produto não encontrado.' });
+      return;
+    }
+    catalogProducts.splice(index, 1);
+    savePersistedStoreConfig();
+    res.json({ ok: true });
   });
 
   app.patch('/api/admin/settings', requireAdmin, (req, res) => {
@@ -1820,7 +2183,7 @@ async function createServer() {
         return;
       }
 
-      const unitPriceCents = getLiveUnitPriceCents(found.variant.priceCents, accountType);
+      const unitPriceCents = getLiveUnitPriceCents(found.variant, accountType);
       const totalPriceCents = unitPriceCents * quantity;
       subtotalCents += totalPriceCents;
 

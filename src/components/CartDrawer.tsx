@@ -5,6 +5,7 @@ import {
   PRODUCTS,
   PROFESSIONAL_DISCOUNT_RATE,
   formatBRL,
+  resolveVariantPriceCents,
   type AccountProfileType,
   type Product,
 } from '../data/catalog';
@@ -45,10 +46,11 @@ export function CartDrawer({
       const product = products.find((p) => p.id === item.productId);
       const variant = product?.variants.find((v) => v.id === item.variantId);
       if (!product || !variant) return null;
-      const unitPriceCents =
-        accountProfile === 'professional'
-          ? Math.round(variant.priceCents * (1 - proDiscountRate))
-          : variant.priceCents;
+      const unitPriceCents = resolveVariantPriceCents(
+        variant,
+        accountProfile,
+        proDiscountRate
+      );
       return {
         ...item,
         product,

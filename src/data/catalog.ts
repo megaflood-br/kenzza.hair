@@ -1,4 +1,5 @@
 export type ProductCategory =
+  | 'home_care'
   | 'tratamentos'
   | 'coloracao'
   | 'ecotherapy'
@@ -11,8 +12,11 @@ export interface ProductVariant {
   label: string;
   detail: string;
   priceCents: number;
+  distributorPriceCents?: number;
   compareAtCents?: number;
   sku: string;
+  ean?: string;
+  stockQuantity?: number;
   inStock: boolean;
 }
 
@@ -25,13 +29,35 @@ export interface Product {
   categoryLabel: string;
   shortDescription: string;
   description: string;
+  detailedDescription?: string;
   highlights: string[];
   usage: string;
   image: string;
   secondaryImage?: string;
   isBundle?: boolean;
   tag?: string;
+  weightKg?: number;
+  widthCm?: number;
+  heightCm?: number;
+  lengthCm?: number;
   variants: ProductVariant[];
+}
+
+export function resolveVariantPriceCents(
+  variant: Pick<ProductVariant, 'priceCents' | 'distributorPriceCents'>,
+  profile: AccountProfileType,
+  professionalDiscountRate = PROFESSIONAL_DISCOUNT_RATE
+): number {
+  if (profile === 'professional') {
+    if (
+      typeof variant.distributorPriceCents === 'number' &&
+      variant.distributorPriceCents >= 100
+    ) {
+      return variant.distributorPriceCents;
+    }
+    return Math.round(variant.priceCents * (1 - professionalDiscountRate));
+  }
+  return variant.priceCents;
 }
 
 export const PROFESSIONAL_DISCOUNT_RATE = 0.25; // 25% tabela profissional salão (CNPJ/Certificado)
