@@ -77,6 +77,22 @@ interface OrderItemRecord {
   totalPriceCents: number;
 }
 
+interface MelhorEnvioShipmentRecord {
+  orderId: string;
+  protocol?: string;
+  serviceId: number;
+  serviceName: string;
+  carrier: string;
+  status: 'cart' | 'pending' | 'released' | 'posted' | 'delivered' | 'cancelled' | 'error';
+  labelUrl?: string;
+  trackingCode?: string;
+  priceCents?: number;
+  invoiceKey?: string;
+  createdAt: string;
+  updatedAt?: string;
+  errorMessage?: string;
+}
+
 interface OrderRecord {
   orderNsu: string;
   phone: string;
@@ -85,7 +101,12 @@ interface OrderRecord {
   accountType: AccountProfileType;
   paymentMethod: 'pix' | 'credit_card';
   installments: number;
-  shippingMethod: 'pac' | 'sedex' | 'free';
+  shippingMethod: string;
+  shippingProvider?: 'melhor_envio' | 'fallback' | 'free';
+  shippingServiceId?: number;
+  shippingServiceName?: string;
+  shippingCarrier?: string;
+  shippingDays?: string;
   shippingCents: number;
   subtotalCents: number;
   pixDiscountCents: number;
@@ -94,6 +115,7 @@ interface OrderRecord {
   address: SavedAddress;
   status: 'pending_payment' | 'paid' | 'shipped' | 'cancelled';
   trackingCode?: string;
+  melhorEnvio?: MelhorEnvioShipmentRecord;
   mode: 'live' | 'sandbox';
   checkoutUrl?: string;
   transactionNsu?: string;
@@ -118,6 +140,7 @@ const orders = new Map<string, OrderRecord>();
 const DATA_DIR = path.resolve(__dirname, 'data');
 const UPLOADS_DIR = path.resolve(DATA_DIR, 'uploads');
 const STORE_CONFIG_PATH = path.resolve(DATA_DIR, 'store-config.json');
+const ORDERS_PATH = path.resolve(DATA_DIR, 'orders.json');
 
 interface StoreSettingsState {
   professionalDiscountRate: number;
@@ -134,6 +157,27 @@ interface StoreSettingsState {
   enableSms: boolean;
 }
 
+interface MelhorEnvioConfigState {
+  enabled: boolean;
+  sandbox: boolean;
+  fromCep: string;
+  senderName: string;
+  senderPhone: string;
+  senderEmail: string;
+  senderDocument: string;
+  senderStateRegister: string;
+  senderAddress: string;
+  senderNumber: string;
+  senderComplement: string;
+  senderNeighborhood: string;
+  senderCity: string;
+  senderState: string;
+  contactEmail: string;
+  enabledServices: string;
+  extraDays: number;
+  insuranceEnabled: boolean;
+}
+
 interface IntegrationsConfigState {
   storeName: string;
   appUrl: string;
@@ -143,6 +187,53 @@ interface IntegrationsConfigState {
   otpMessageTemplate: string;
   paidMessageTemplate: string;
   shippedMessageTemplate: string;
+  melhorEnvio: MelhorEnvioConfigState;
+}
+
+type BannerCtaAction =
+  | 'catalog'
+  | 'tratamentos'
+  | 'coloracao'
+  | 'home_care'
+  | 'salon_login'
+  | 'custom_url';
+
+interface HeroBannerItemState {
+  id: string;
+  active: boolean;
+  order: number;
+  layout: 'split' | 'full_image';
+  showTextOverlay: boolean;
+  kicker: string;
+  title: string;
+  subtitle: string;
+  ctaLabel: string;
+  ctaAction: BannerCtaAction;
+  ctaUrl?: string;
+  imageUrl: string;
+  mobileImageUrl?: string;
+}
+
+interface StoreBannersState {
+  announcement: {
+    enabled: boolean;
+    text: string;
+  };
+  heroBanners: HeroBannerItemState[];
+}
+
+interface ShippingQuoteOptionServer {
+  id: string;
+  provider: 'melhor_envio' | 'fallback' | 'free';
+  serviceId?: number;
+  carrier: string;
+  label: string;
+  days: string;
+  deliveryDays: number;
+  priceCents: number;
+  originalPriceCents?: number;
+  companyPicture?: string;
+  available: boolean;
 }
 
 // Mutable live catalog & store settings (managed via /admin)
@@ -174,6 +265,51 @@ const integrationsConfig: IntegrationsConfigState = {
     "*{{loja}}*\n\nPagamento confirmado para o pedido *{{pedido}}*!\nTotal pago: *{{total}}*\nEntrega: {{endereco}}\n\nSeu pedido já está em separação.",
   shippedMessageTemplate:
     "*{{loja}}*\n\nSeu pedido *{{pedido}}* foi enviado!\nCódigo de rastreio: *{{rastreio}}*\nDestino: {{endereco}}",
+  melhorEnvio: {
+    enabled: false,
+    sandbox: true,
+    fromCep: '01310100',
+    senderName: "K'enzza Hair Professional",
+    senderPhone: '',
+    senderEmail: '',
+    senderDocument: '',
+    senderStateRegister: '',
+    senderAddress: '',
+    senderNumber: '',
+    senderComplement: '',
+    senderNeighborhood: '',
+    senderCity: 'São Paulo',
+    senderState: 'SP',
+    contactEmail: 'logistica@kenzza.hair',
+    enabledServices: '1,2,3,4,17',
+    extraDays: 1,
+    insuranceEnabled: true,
+  },
+};
+
+const DEFAULT_HERO_IMAGE = '/src/assets/images/hero_kenzza_salon_1796348734133.jpg';
+
+const storeBanners: StoreBannersState = {
+  announcement: {
+    enabled: true,
+    text: '',
+  },
+  heroBanners: [
+    {
+      id: 'hero-principal-kenzza',
+      active: true,
+      order: 0,
+      layout: 'split',
+      showTextOverlay: true,
+      kicker: "K'enzza Hair Professional · kenzza.com.br",
+      title: 'Engenharia capilar de salão com compra em segundos.',
+      subtitle:
+        'Reconstrução molecular, coloração KColor e nutrição botânica Ecotherapy. Entre sem senha via WhatsApp ou SMS e finalize com Pix ou 12x seguros na InfinitePay.',
+      ctaLabel: 'Explorar catálogo',
+      ctaAction: 'catalog',
+      imageUrl: DEFAULT_HERO_IMAGE,
+    },
+  ],
 };
 
 function loadPersistedStoreConfig(): void {
@@ -183,7 +319,10 @@ function loadPersistedStoreConfig(): void {
     const raw = fs.readFileSync(STORE_CONFIG_PATH, 'utf8');
     const parsed = JSON.parse(raw) as {
       settings?: Partial<StoreSettingsState>;
-      integrations?: Partial<IntegrationsConfigState>;
+      integrations?: Partial<IntegrationsConfigState> & {
+        melhorEnvio?: Partial<MelhorEnvioConfigState>;
+      };
+      banners?: Partial<StoreBannersState>;
       products?: Product[];
     };
     if (parsed.settings && typeof parsed.settings === 'object') {
@@ -250,6 +389,44 @@ function loadPersistedStoreConfig(): void {
         integrationsConfig.shippedMessageTemplate =
           parsed.integrations.shippedMessageTemplate.slice(0, 500);
       }
+      if (parsed.integrations.melhorEnvio && typeof parsed.integrations.melhorEnvio === 'object') {
+        const me = parsed.integrations.melhorEnvio;
+        if (typeof me.enabled === 'boolean') integrationsConfig.melhorEnvio.enabled = me.enabled;
+        if (typeof me.sandbox === 'boolean') integrationsConfig.melhorEnvio.sandbox = me.sandbox;
+        if (typeof me.fromCep === 'string') {
+          integrationsConfig.melhorEnvio.fromCep = me.fromCep.replace(/\D/g, '').slice(0, 8);
+        }
+        if (typeof me.senderName === 'string') integrationsConfig.melhorEnvio.senderName = me.senderName.slice(0, 100);
+        if (typeof me.senderPhone === 'string') integrationsConfig.melhorEnvio.senderPhone = me.senderPhone.replace(/\D/g, '').slice(0, 13);
+        if (typeof me.senderEmail === 'string') integrationsConfig.melhorEnvio.senderEmail = me.senderEmail.slice(0, 120);
+        if (typeof me.senderDocument === 'string') integrationsConfig.melhorEnvio.senderDocument = me.senderDocument.replace(/\D/g, '').slice(0, 14);
+        if (typeof me.senderStateRegister === 'string') integrationsConfig.melhorEnvio.senderStateRegister = me.senderStateRegister.slice(0, 30);
+        if (typeof me.senderAddress === 'string') integrationsConfig.melhorEnvio.senderAddress = me.senderAddress.slice(0, 120);
+        if (typeof me.senderNumber === 'string') integrationsConfig.melhorEnvio.senderNumber = me.senderNumber.slice(0, 20);
+        if (typeof me.senderComplement === 'string') integrationsConfig.melhorEnvio.senderComplement = me.senderComplement.slice(0, 80);
+        if (typeof me.senderNeighborhood === 'string') integrationsConfig.melhorEnvio.senderNeighborhood = me.senderNeighborhood.slice(0, 80);
+        if (typeof me.senderCity === 'string') integrationsConfig.melhorEnvio.senderCity = me.senderCity.slice(0, 80);
+        if (typeof me.senderState === 'string') integrationsConfig.melhorEnvio.senderState = me.senderState.toUpperCase().slice(0, 2);
+        if (typeof me.contactEmail === 'string') integrationsConfig.melhorEnvio.contactEmail = me.contactEmail.slice(0, 120);
+        if (typeof me.enabledServices === 'string') integrationsConfig.melhorEnvio.enabledServices = me.enabledServices.slice(0, 80);
+        if (typeof me.extraDays === 'number' && Number.isFinite(me.extraDays) && me.extraDays >= 0 && me.extraDays <= 30) {
+          integrationsConfig.melhorEnvio.extraDays = Math.floor(me.extraDays);
+        }
+        if (typeof me.insuranceEnabled === 'boolean') integrationsConfig.melhorEnvio.insuranceEnabled = me.insuranceEnabled;
+      }
+    }
+    if (parsed.banners && typeof parsed.banners === 'object') {
+      if (parsed.banners.announcement && typeof parsed.banners.announcement === 'object') {
+        if (typeof parsed.banners.announcement.enabled === 'boolean') {
+          storeBanners.announcement.enabled = parsed.banners.announcement.enabled;
+        }
+        if (typeof parsed.banners.announcement.text === 'string') {
+          storeBanners.announcement.text = parsed.banners.announcement.text.slice(0, 220);
+        }
+      }
+      if (Array.isArray(parsed.banners.heroBanners) && parsed.banners.heroBanners.length > 0) {
+        storeBanners.heroBanners.splice(0, storeBanners.heroBanners.length, ...parsed.banners.heroBanners);
+      }
     }
     if (Array.isArray(parsed.products) && parsed.products.length > 0) {
       catalogProducts.splice(0, catalogProducts.length, ...parsed.products);
@@ -263,7 +440,7 @@ function savePersistedStoreConfig(): void {
   try {
     if (!STORE_CONFIG_PATH.startsWith(DATA_DIR + path.sep)) return;
     fs.mkdirSync(DATA_DIR, { recursive: true });
-    // Explicitly whitelist ONLY non-secret operational fields
+    // Explicitly whitelist ONLY non-secret operational fields (never API keys/tokens)
     const payload = {
       settings: storeSettings,
       integrations: {
@@ -275,7 +452,9 @@ function savePersistedStoreConfig(): void {
         otpMessageTemplate: integrationsConfig.otpMessageTemplate,
         paidMessageTemplate: integrationsConfig.paidMessageTemplate,
         shippedMessageTemplate: integrationsConfig.shippedMessageTemplate,
+        melhorEnvio: { ...integrationsConfig.melhorEnvio },
       },
+      banners: storeBanners,
       products: catalogProducts,
     };
     fs.writeFileSync(STORE_CONFIG_PATH, JSON.stringify(payload, null, 2), 'utf8');
@@ -284,7 +463,37 @@ function savePersistedStoreConfig(): void {
   }
 }
 
+function loadPersistedOrders(): void {
+  try {
+    if (!ORDERS_PATH.startsWith(DATA_DIR + path.sep)) return;
+    if (!fs.existsSync(ORDERS_PATH)) return;
+    const raw = fs.readFileSync(ORDERS_PATH, 'utf8');
+    const parsed = JSON.parse(raw) as OrderRecord[];
+    if (Array.isArray(parsed)) {
+      for (const order of parsed) {
+        if (order && typeof order.orderNsu === 'string') {
+          orders.set(order.orderNsu, order);
+        }
+      }
+    }
+  } catch {
+    // Non-fatal
+  }
+}
+
+function savePersistedOrders(): void {
+  try {
+    if (!ORDERS_PATH.startsWith(DATA_DIR + path.sep)) return;
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    const allOrders = Array.from(orders.values());
+    fs.writeFileSync(ORDERS_PATH, JSON.stringify(allOrders, null, 2), 'utf8');
+  } catch {
+    // Non-fatal in read-only sandboxes
+  }
+}
+
 loadPersistedStoreConfig();
+loadPersistedOrders();
 
 // Ensure every catalog variant has an explicit purchase cost & salon price initialized
 function ensureVariantPricingDefaults(): void {
@@ -751,6 +960,302 @@ function notifyOrderShippedViaWhatsApp(order: OrderRecord): void {
   void sendEvolutionWhatsAppText(order.phone, msg);
 }
 
+function getMelhorEnvioBaseUrl(): string {
+  // Strictly allowlisted Melhor Envio hosts (no arbitrary URLs, prevents SSRF)
+  return integrationsConfig.melhorEnvio.sandbox
+    ? 'https://sandbox.melhorenvio.com.br'
+    : 'https://melhorenvio.com.br';
+}
+
+function getMelhorEnvioToken(): string {
+  return process.env.MELHOR_ENVIO_TOKEN?.trim() || '';
+}
+
+function isMelhorEnvioConfigured(): boolean {
+  const me = integrationsConfig.melhorEnvio;
+  return Boolean(me.enabled && getMelhorEnvioToken() && /^\d{8}$/.test(me.fromCep));
+}
+
+function isSafeMelhorEnvioUrl(value: unknown): value is string {
+  if (typeof value !== 'string') return false;
+  try {
+    const parsed = new URL(value);
+    if (parsed.protocol !== 'https:') return false;
+    const host = parsed.hostname.toLowerCase();
+    return host === 'melhorenvio.com.br' || host.endsWith('.melhorenvio.com.br');
+  } catch {
+    return false;
+  }
+}
+
+function isSafeBannerCtaUrl(value: unknown): value is string {
+  if (typeof value !== 'string') return false;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > 400) return false;
+  if (trimmed.startsWith('#') || (trimmed.startsWith('/') && !trimmed.startsWith('//'))) {
+    return true;
+  }
+  if (isSafeHttpsUrl(trimmed)) {
+    try {
+      const parsed = new URL(trimmed);
+      return !isPrivateOrLoopbackHost(parsed.hostname);
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+async function melhorEnvioRequest(
+  apiPath: string,
+  method: 'GET' | 'POST' | 'DELETE',
+  body?: unknown,
+  timeoutMs = 12000
+): Promise<{ ok: boolean; status: number; data: Record<string, unknown> | unknown[] | null }> {
+  const token = getMelhorEnvioToken();
+  if (!token) return { ok: false, status: 400, data: null };
+
+  const baseUrl = getMelhorEnvioBaseUrl();
+  const contact = integrationsConfig.melhorEnvio.contactEmail.trim() || 'contato@kenzza.hair';
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    const response = await fetch(`${baseUrl}${apiPath}`, {
+      method,
+      signal: controller.signal,
+      headers: {
+        Accept: 'application/json',
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+        'User-Agent': `KenzzaHair (${contact})`,
+      },
+      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+    });
+
+    const text = await response.text();
+    let parsed: Record<string, unknown> | unknown[] | null = null;
+    try {
+      parsed = text ? (JSON.parse(text) as Record<string, unknown> | unknown[]) : null;
+    } catch {
+      parsed = { raw: text.slice(0, 400) };
+    }
+    return { ok: response.ok, status: response.status, data: parsed };
+  } catch {
+    return { ok: false, status: 0, data: null };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function buildPackageProductsFromItems(
+  items: Array<{ product: Product; variant: ProductVariant; quantity: number; unitPriceCents: number }>
+) {
+  return items.map(({ product, variant, quantity, unitPriceCents }) => {
+    const weight = Math.max(0.1, Number(product.weightKg) || 0.35);
+    const width = Math.max(11, Math.round(Number(product.widthCm) || 12));
+    const height = Math.max(2, Math.round(Number(product.heightCm) || 16));
+    const length = Math.max(16, Math.round(Number(product.lengthCm) || 16));
+    const insuranceValue = integrationsConfig.melhorEnvio.insuranceEnabled
+      ? Math.max(1, Number((unitPriceCents / 100).toFixed(2)))
+      : 0;
+    return {
+      id: `${product.id}-${variant.id}`,
+      width,
+      height,
+      length,
+      weight,
+      insurance_value: insuranceValue,
+      quantity,
+    };
+  });
+}
+
+function buildFallbackShippingQuotes(
+  cepDigits: string,
+  subtotalCents: number
+): {
+  quotes: ShippingQuoteOptionServer[];
+  shippingOptions: ReturnType<typeof calculateShippingOptions>;
+} {
+  const shippingOptions = calculateShippingOptions(cepDigits, subtotalCents);
+  const regionDigit = Number(cepDigits[0] || '0');
+  const isSoutheast = regionDigit >= 0 && regionDigit <= 3;
+  const quotes: ShippingQuoteOptionServer[] = [];
+
+  if (shippingOptions.free.available) {
+    quotes.push({
+      id: 'free',
+      provider: 'free',
+      serviceId: 1,
+      carrier: 'Correios',
+      label: "Frete Grátis K'enzza",
+      days: shippingOptions.free.days,
+      deliveryDays: isSoutheast ? 5 : 8,
+      priceCents: 0,
+      available: true,
+    });
+  } else {
+    quotes.push({
+      id: 'pac',
+      provider: 'fallback',
+      serviceId: 1,
+      carrier: 'Correios',
+      label: 'Correios PAC',
+      days: shippingOptions.pac.days,
+      deliveryDays: isSoutheast ? 6 : 10,
+      priceCents: shippingOptions.pac.priceCents,
+      available: true,
+    });
+  }
+
+  quotes.push({
+    id: 'sedex',
+    provider: 'fallback',
+    serviceId: 2,
+    carrier: 'Correios',
+    label: 'SEDEX Expresso',
+    days: shippingOptions.sedex.days,
+    deliveryDays: isSoutheast ? 2 : 4,
+    priceCents: shippingOptions.sedex.priceCents,
+    available: true,
+  });
+
+  return { quotes, shippingOptions };
+}
+
+async function calculateRealShippingQuotes(
+  cepDigits: string,
+  resolvedItems: Array<{ product: Product; variant: ProductVariant; quantity: number; unitPriceCents: number }>,
+  subtotalCents: number
+): Promise<{
+  provider: 'melhor_envio' | 'fallback';
+  quotes: ShippingQuoteOptionServer[];
+  shippingOptions: ReturnType<typeof calculateShippingOptions>;
+}> {
+  const fallback = buildFallbackShippingQuotes(cepDigits, subtotalCents);
+  if (!isMelhorEnvioConfigured() || resolvedItems.length === 0) {
+    return { provider: 'fallback', ...fallback };
+  }
+
+  const me = integrationsConfig.melhorEnvio;
+  const payload: Record<string, unknown> = {
+    from: { postal_code: me.fromCep },
+    to: { postal_code: cepDigits },
+    products: buildPackageProductsFromItems(resolvedItems),
+    options: {
+      receipt: false,
+      own_hand: false,
+    },
+  };
+  const servicesFilter = me.enabledServices
+    .split(',')
+    .map((s) => s.trim())
+    .filter((s) => /^\d+$/.test(s))
+    .join(',');
+  if (servicesFilter) {
+    payload.services = servicesFilter;
+  }
+
+  const resp = await melhorEnvioRequest('/api/v2/me/shipment/calculate', 'POST', payload, 8000);
+  if (!resp.ok || !Array.isArray(resp.data)) {
+    return { provider: 'fallback', ...fallback };
+  }
+
+  const extraDays = Math.max(0, Math.min(30, me.extraDays || 0));
+  const rawQuotes: ShippingQuoteOptionServer[] = [];
+
+  for (const entry of resp.data as Array<Record<string, unknown>>) {
+    if (!entry || entry.error) continue;
+    const serviceId = Number(entry.id);
+    const priceRaw = Number(entry.custom_price ?? entry.price);
+    const deliveryTimeRaw = Number(entry.custom_delivery_time ?? entry.delivery_time);
+    if (!Number.isInteger(serviceId) || !Number.isFinite(priceRaw) || priceRaw <= 0) continue;
+
+    const priceCents = Math.round(priceRaw * 100);
+    const company = (entry.company as Record<string, unknown> | undefined) || {};
+    const carrier = String(company.name || 'Transportadora').trim().slice(0, 60);
+    const serviceName = String(entry.name || `Serviço ${serviceId}`).trim().slice(0, 60);
+    const deliveryDays = Math.max(1, (Number.isFinite(deliveryTimeRaw) ? Math.ceil(deliveryTimeRaw) : 5) + extraDays);
+    const range = entry.custom_delivery_range as { min?: number; max?: number } | undefined;
+    const minDays = range?.min ? Math.ceil(range.min) + extraDays : Math.max(1, deliveryDays - 1);
+    const maxDays = range?.max ? Math.ceil(range.max) + extraDays : deliveryDays;
+    const daysLabel =
+      minDays === maxDays
+        ? `${maxDays} dia${maxDays > 1 ? 's' : ''} útil`
+        : `${minDays} a ${maxDays} dias úteis`;
+
+    rawQuotes.push({
+      id: `me_${serviceId}`,
+      provider: 'melhor_envio',
+      serviceId,
+      carrier,
+      label: carrier.toLowerCase() === serviceName.toLowerCase() ? serviceName : `${carrier} ${serviceName}`,
+      days: daysLabel,
+      deliveryDays: maxDays,
+      priceCents,
+      companyPicture: isSafeHttpsUrl(company.picture) ? company.picture : undefined,
+      available: true,
+    });
+  }
+
+  if (rawQuotes.length === 0) {
+    return { provider: 'fallback', ...fallback };
+  }
+
+  rawQuotes.sort((a, b) => a.priceCents - b.priceCents);
+  const qualifiesFree = subtotalCents >= storeSettings.freeShippingThresholdCents;
+  const quotes: ShippingQuoteOptionServer[] = [];
+
+  if (qualifiesFree) {
+    const cheapest = rawQuotes[0];
+    quotes.push({
+      id: 'free',
+      provider: 'free',
+      serviceId: cheapest.serviceId,
+      carrier: cheapest.carrier,
+      label: `Frete Grátis K'enzza (${cheapest.label})`,
+      days: cheapest.days,
+      deliveryDays: cheapest.deliveryDays,
+      priceCents: 0,
+      originalPriceCents: cheapest.priceCents,
+      available: true,
+    });
+  }
+  quotes.push(...rawQuotes);
+
+  const pacMatch = rawQuotes.find((q) => q.serviceId === 1) || rawQuotes[0];
+  const sedexMatch = rawQuotes.find((q) => q.serviceId === 2) || rawQuotes[rawQuotes.length - 1];
+
+  return {
+    provider: 'melhor_envio',
+    quotes,
+    shippingOptions: {
+      free: {
+        id: 'free',
+        label: "Frete Grátis K'enzza",
+        days: pacMatch.days,
+        priceCents: 0,
+        available: qualifiesFree,
+      },
+      pac: {
+        id: 'pac',
+        label: pacMatch.label,
+        days: pacMatch.days,
+        priceCents: qualifiesFree ? 0 : pacMatch.priceCents,
+        available: true,
+      },
+      sedex: {
+        id: 'sedex',
+        label: sedexMatch.label,
+        days: sedexMatch.days,
+        priceCents: sedexMatch.priceCents,
+        available: true,
+      },
+    },
+  };
+}
+
 function calculateShippingOptions(cepDigits: string, subtotalCents: number) {
   const regionDigit = Number(cepDigits[0] || '0');
   const isSoutheast = regionDigit >= 0 && regionDigit <= 3;
@@ -895,11 +1400,14 @@ async function createServer() {
           process.env.TWILIO_AUTH_TOKEN?.trim() &&
           process.env.TWILIO_FROM_NUMBER?.trim()
       ),
+      melhorEnvioConfigured: isMelhorEnvioConfigured(),
+      melhorEnvioTokenInEnv: Boolean(getMelhorEnvioToken()),
+      melhorEnvioSandbox: integrationsConfig.melhorEnvio.sandbox,
       adminPasswordFromEnv: isEnvAdminPasswordSet(),
     });
   });
 
-  // Live catalog + store settings (server-side gate: salon prices ONLY for connected salon accounts; cost prices ONLY for admin)
+  // Live catalog + store settings + banners (server-side gate: salon prices ONLY for connected salon accounts; cost prices ONLY for admin)
   app.get('/api/catalog', (req, res) => {
     const authHeader = req.headers.authorization;
     const token =
@@ -943,9 +1451,17 @@ async function createServer() {
       }),
     }));
 
+    const publicHeroBanners = [...storeBanners.heroBanners]
+      .filter((b) => (isAdminViewer ? true : b.active))
+      .sort((a, b) => a.order - b.order);
+
     res.json({
       products: filteredProducts,
       settings: storeSettings,
+      banners: {
+        announcement: storeBanners.announcement,
+        heroBanners: publicHeroBanners,
+      },
       salonPricingUnlocked: isAdminViewer || isConnectedSalon,
     });
   });
@@ -1056,6 +1572,7 @@ async function createServer() {
         productsCount: catalogProducts.length,
       },
       settings: storeSettings,
+      banners: storeBanners,
       integrationsConfig: {
         ...integrationsConfig,
         infinitePayHandle: getActiveInfinitePayHandle(),
@@ -1072,6 +1589,9 @@ async function createServer() {
             process.env.TWILIO_AUTH_TOKEN?.trim() &&
             process.env.TWILIO_FROM_NUMBER?.trim()
         ),
+        melhorEnvioConfigured: isMelhorEnvioConfigured(),
+        melhorEnvioTokenInEnv: Boolean(getMelhorEnvioToken()),
+        melhorEnvioSandbox: integrationsConfig.melhorEnvio.sandbox,
         adminPasswordFromEnv: isEnvAdminPasswordSet(),
       },
     });
@@ -1119,6 +1639,7 @@ async function createServer() {
       notifyOrderShippedViaWhatsApp(order);
     }
 
+    savePersistedOrders();
     res.json({ order });
   });
 
@@ -1715,6 +2236,76 @@ async function createServer() {
         req.body.shippedMessageTemplate.trim().slice(0, 500);
     }
 
+    if (req.body?.melhorEnvio && typeof req.body.melhorEnvio === 'object') {
+      const me = req.body.melhorEnvio as Partial<MelhorEnvioConfigState>;
+      if (typeof me.enabled === 'boolean') integrationsConfig.melhorEnvio.enabled = me.enabled;
+      if (typeof me.sandbox === 'boolean') integrationsConfig.melhorEnvio.sandbox = me.sandbox;
+      if (typeof me.fromCep === 'string') {
+        const cleanedCep = me.fromCep.replace(/\D/g, '').slice(0, 8);
+        if (cleanedCep && cleanedCep.length !== 8) {
+          res.status(400).json({ error: 'CEP de origem do Melhor Envio deve ter 8 dígitos.' });
+          return;
+        }
+        integrationsConfig.melhorEnvio.fromCep = cleanedCep;
+      }
+      if (typeof me.senderName === 'string') {
+        integrationsConfig.melhorEnvio.senderName = me.senderName.trim().slice(0, 100);
+      }
+      if (typeof me.senderPhone === 'string') {
+        integrationsConfig.melhorEnvio.senderPhone = me.senderPhone.replace(/\D/g, '').slice(0, 13);
+      }
+      if (typeof me.senderEmail === 'string') {
+        integrationsConfig.melhorEnvio.senderEmail = me.senderEmail.trim().slice(0, 120);
+      }
+      if (typeof me.senderDocument === 'string') {
+        integrationsConfig.melhorEnvio.senderDocument = me.senderDocument.replace(/\D/g, '').slice(0, 14);
+      }
+      if (typeof me.senderStateRegister === 'string') {
+        integrationsConfig.melhorEnvio.senderStateRegister = me.senderStateRegister.trim().slice(0, 30);
+      }
+      if (typeof me.senderAddress === 'string') {
+        integrationsConfig.melhorEnvio.senderAddress = me.senderAddress.trim().slice(0, 120);
+      }
+      if (typeof me.senderNumber === 'string') {
+        integrationsConfig.melhorEnvio.senderNumber = me.senderNumber.trim().slice(0, 20);
+      }
+      if (typeof me.senderComplement === 'string') {
+        integrationsConfig.melhorEnvio.senderComplement = me.senderComplement.trim().slice(0, 80);
+      }
+      if (typeof me.senderNeighborhood === 'string') {
+        integrationsConfig.melhorEnvio.senderNeighborhood = me.senderNeighborhood.trim().slice(0, 80);
+      }
+      if (typeof me.senderCity === 'string') {
+        integrationsConfig.melhorEnvio.senderCity = me.senderCity.trim().slice(0, 80);
+      }
+      if (typeof me.senderState === 'string') {
+        integrationsConfig.melhorEnvio.senderState = me.senderState.trim().toUpperCase().slice(0, 2);
+      }
+      if (typeof me.contactEmail === 'string') {
+        integrationsConfig.melhorEnvio.contactEmail = me.contactEmail.trim().slice(0, 120);
+      }
+      if (typeof me.enabledServices === 'string') {
+        const sanitized = me.enabledServices
+          .split(',')
+          .map((s) => s.trim())
+          .filter((s) => /^\d+$/.test(s))
+          .slice(0, 20)
+          .join(',');
+        integrationsConfig.melhorEnvio.enabledServices = sanitized;
+      }
+      if (me.extraDays !== undefined) {
+        const extra = Number(me.extraDays);
+        if (!Number.isFinite(extra) || extra < 0 || extra > 30) {
+          res.status(400).json({ error: 'Prazo adicional deve estar entre 0 e 30 dias.' });
+          return;
+        }
+        integrationsConfig.melhorEnvio.extraDays = Math.floor(extra);
+      }
+      if (typeof me.insuranceEnabled === 'boolean') {
+        integrationsConfig.melhorEnvio.insuranceEnabled = me.insuranceEnabled;
+      }
+    }
+
     savePersistedStoreConfig();
     res.json({
       integrationsConfig: {
@@ -1733,9 +2324,463 @@ async function createServer() {
             process.env.TWILIO_AUTH_TOKEN?.trim() &&
             process.env.TWILIO_FROM_NUMBER?.trim()
         ),
+        melhorEnvioConfigured: isMelhorEnvioConfigured(),
+        melhorEnvioTokenInEnv: Boolean(getMelhorEnvioToken()),
+        melhorEnvioSandbox: integrationsConfig.melhorEnvio.sandbox,
         adminPasswordFromEnv: isEnvAdminPasswordSet(),
       },
     });
+  });
+
+  // --- ADMIN BANNERS MANAGEMENT ---
+  app.put('/api/admin/banners', requireAdmin, (req, res) => {
+    const rawAnnouncement = req.body?.announcement;
+    const rawHeroBanners = req.body?.heroBanners;
+
+    if (rawAnnouncement && typeof rawAnnouncement === 'object') {
+      storeBanners.announcement.enabled = Boolean(rawAnnouncement.enabled);
+      storeBanners.announcement.text =
+        typeof rawAnnouncement.text === 'string'
+          ? rawAnnouncement.text.trim().slice(0, 220)
+          : '';
+    }
+
+    if (Array.isArray(rawHeroBanners)) {
+      if (rawHeroBanners.length === 0 || rawHeroBanners.length > 10) {
+        res.status(400).json({ error: 'Mantenha entre 1 e 10 banners configurados.' });
+        return;
+      }
+      const allowedActions = new Set<BannerCtaAction>([
+        'catalog',
+        'tratamentos',
+        'coloracao',
+        'home_care',
+        'salon_login',
+        'custom_url',
+      ]);
+      const sanitizedBanners: HeroBannerItemState[] = [];
+      for (let i = 0; i < rawHeroBanners.length; i++) {
+        const b = rawHeroBanners[i] as Partial<HeroBannerItemState>;
+        const imageUrl =
+          typeof b?.imageUrl === 'string' && isAllowedProductImageUrl(b.imageUrl.trim())
+            ? b.imageUrl.trim()
+            : DEFAULT_HERO_IMAGE;
+        const mobileImageUrl =
+          typeof b?.mobileImageUrl === 'string' &&
+          b.mobileImageUrl.trim() &&
+          isAllowedProductImageUrl(b.mobileImageUrl.trim())
+            ? b.mobileImageUrl.trim()
+            : undefined;
+        const ctaAction: BannerCtaAction =
+          b?.ctaAction && allowedActions.has(b.ctaAction) ? b.ctaAction : 'catalog';
+        let ctaUrl: string | undefined;
+        if (ctaAction === 'custom_url') {
+          if (!isSafeBannerCtaUrl(b?.ctaUrl)) {
+            res.status(400).json({
+              error: `Banner #${i + 1}: informe um link válido (https:// ou #secao).`,
+            });
+            return;
+          }
+          ctaUrl = b.ctaUrl!.trim();
+        }
+        sanitizedBanners.push({
+          id:
+            typeof b?.id === 'string' && /^[a-zA-Z0-9_-]{3,64}$/.test(b.id)
+              ? b.id
+              : `banner-${crypto.randomBytes(4).toString('hex')}`,
+          active: b?.active !== false,
+          order: i,
+          layout: b?.layout === 'full_image' ? 'full_image' : 'split',
+          showTextOverlay: b?.showTextOverlay !== false,
+          kicker: typeof b?.kicker === 'string' ? b.kicker.trim().slice(0, 90) : '',
+          title: typeof b?.title === 'string' ? b.title.trim().slice(0, 140) : '',
+          subtitle: typeof b?.subtitle === 'string' ? b.subtitle.trim().slice(0, 320) : '',
+          ctaLabel: typeof b?.ctaLabel === 'string' ? b.ctaLabel.trim().slice(0, 50) : '',
+          ctaAction,
+          ...(ctaUrl ? { ctaUrl } : {}),
+          imageUrl,
+          ...(mobileImageUrl ? { mobileImageUrl } : {}),
+        });
+      }
+      storeBanners.heroBanners.splice(0, storeBanners.heroBanners.length, ...sanitizedBanners);
+    }
+
+    savePersistedStoreConfig();
+    res.json({ banners: storeBanners });
+  });
+
+  // --- ADMIN MELHOR ENVIO STATUS & DIRECT LABEL GENERATION ---
+  app.get('/api/admin/melhor-envio/status', requireAdmin, async (_req, res) => {
+    const tokenInEnv = Boolean(getMelhorEnvioToken());
+    const sandbox = integrationsConfig.melhorEnvio.sandbox;
+    if (!tokenInEnv) {
+      res.json({
+        connected: false,
+        tokenInEnv: false,
+        sandbox,
+        enabled: integrationsConfig.melhorEnvio.enabled,
+        error: 'Defina MELHOR_ENVIO_TOKEN no arquivo .env do servidor.',
+      });
+      return;
+    }
+
+    const [meResp, balanceResp] = await Promise.all([
+      melhorEnvioRequest('/api/v2/me', 'GET', undefined, 7000),
+      melhorEnvioRequest('/api/v2/me/balance', 'GET', undefined, 7000),
+    ]);
+
+    if (!meResp.ok || !meResp.data || Array.isArray(meResp.data)) {
+      res.json({
+        connected: false,
+        tokenInEnv: true,
+        sandbox,
+        enabled: integrationsConfig.melhorEnvio.enabled,
+        error:
+          'Token recusado ou ambiente incorreto. Confira se o token em MELHOR_ENVIO_TOKEN corresponde ao ambiente selecionado (Sandbox ou Produção).',
+      });
+      return;
+    }
+
+    const meData = meResp.data;
+    const balanceData =
+      balanceResp.ok && balanceResp.data && !Array.isArray(balanceResp.data)
+        ? balanceResp.data
+        : null;
+    const balanceNum = Number(balanceData?.balance ?? 0);
+
+    res.json({
+      connected: true,
+      tokenInEnv: true,
+      sandbox,
+      enabled: integrationsConfig.melhorEnvio.enabled,
+      accountName: [meData.firstname, meData.lastname].filter(Boolean).join(' ').trim() || String(meData.email || ''),
+      accountEmail: String(meData.email || ''),
+      balanceCents: Number.isFinite(balanceNum) ? Math.round(balanceNum * 100) : 0,
+    });
+  });
+
+  app.post('/api/admin/orders/:orderNsu/melhor-envio/label', requireAdmin, async (req, res) => {
+    const orderNsu = String(req.params.orderNsu || '').trim();
+    const order = orders.get(orderNsu);
+    if (!order) {
+      res.status(404).json({ error: 'Pedido não encontrado.' });
+      return;
+    }
+
+    if (!getMelhorEnvioToken()) {
+      res.status(400).json({
+        error: 'MELHOR_ENVIO_TOKEN não está definido no arquivo .env do servidor.',
+      });
+      return;
+    }
+
+    const me = integrationsConfig.melhorEnvio;
+    if (
+      !/^\d{8}$/.test(me.fromCep) ||
+      !me.senderName.trim() ||
+      !me.senderDocument.trim() ||
+      !me.senderAddress.trim() ||
+      !me.senderCity.trim() ||
+      !me.senderState.trim()
+    ) {
+      res.status(400).json({
+        error:
+          'Complete os dados do Remetente (Nome, CPF/CNPJ, CEP, Endereço, Cidade e UF) em Integrações → Melhor Envio antes de gerar etiquetas.',
+      });
+      return;
+    }
+
+    const requestedServiceId = Number(req.body?.serviceId || order.shippingServiceId || 1);
+    if (!Number.isInteger(requestedServiceId) || requestedServiceId < 1 || requestedServiceId > 999) {
+      res.status(400).json({ error: 'ID de serviço Melhor Envio inválido.' });
+      return;
+    }
+
+    const rawInvoiceKey = typeof req.body?.invoiceKey === 'string'
+      ? req.body.invoiceKey.replace(/\D/g, '').slice(0, 44)
+      : '';
+    if (rawInvoiceKey && rawInvoiceKey.length !== 44) {
+      res.status(400).json({
+        error: 'A chave da Nota Fiscal (NF-e) deve ter 44 dígitos ou ficar em branco para Declaração de Conteúdo.',
+      });
+      return;
+    }
+
+    // Aggregate volumes from live catalog product dimensions
+    let totalWeightKg = 0;
+    let maxWidthCm = 11;
+    let maxLengthCm = 16;
+    let totalHeightCm = 0;
+
+    const meProducts = order.items.map((item) => {
+      const prod = catalogProducts.find((p) => p.id === item.productId);
+      const w = Math.max(0.1, Number(prod?.weightKg) || 0.35);
+      const width = Math.max(11, Math.round(Number(prod?.widthCm) || 12));
+      const height = Math.max(2, Math.round(Number(prod?.heightCm) || 16));
+      const length = Math.max(16, Math.round(Number(prod?.lengthCm) || 16));
+      totalWeightKg += w * item.quantity;
+      maxWidthCm = Math.max(maxWidthCm, width);
+      maxLengthCm = Math.max(maxLengthCm, length);
+      totalHeightCm += Math.max(2, Math.round(height * Math.min(item.quantity, 4)));
+      return {
+        name: `${item.name} (${item.variantLabel})`.slice(0, 100),
+        quantity: item.quantity,
+        unitary_value: Number((item.unitPriceCents / 100).toFixed(2)),
+      };
+    });
+
+    const senderDoc = me.senderDocument.replace(/\D/g, '');
+    const destDoc = order.customerDocument.replace(/\D/g, '');
+    const senderPhone = (me.senderPhone || order.phone).replace(/\D/g, '');
+    const destPhone = order.phone.replace(/\D/g, '');
+    const customerRecord = users.get(order.phone);
+
+    const cartPayload: Record<string, unknown> = {
+      service: requestedServiceId,
+      from: {
+        name: me.senderName.trim(),
+        phone: senderPhone.startsWith('55') ? senderPhone : `55${senderPhone}`,
+        email: me.senderEmail.trim() || me.contactEmail.trim() || 'contato@kenzza.hair',
+        ...(senderDoc.length === 14
+          ? { company_document: senderDoc }
+          : { document: senderDoc }),
+        ...(me.senderStateRegister.trim() ? { state_register: me.senderStateRegister.trim() } : {}),
+        address: me.senderAddress.trim(),
+        complement: me.senderComplement.trim() || undefined,
+        number: me.senderNumber.trim() || 'S/N',
+        district: me.senderNeighborhood.trim() || 'Centro',
+        city: me.senderCity.trim(),
+        state_abbr: me.senderState.trim().toUpperCase(),
+        country_id: 'BR',
+        postal_code: me.fromCep,
+      },
+      to: {
+        name: order.customerName.trim(),
+        phone: destPhone.startsWith('55') ? destPhone : `55${destPhone}`,
+        email: customerRecord?.email?.trim() || me.contactEmail.trim() || 'cliente@kenzza.hair',
+        ...(destDoc.length === 14
+          ? { company_document: destDoc }
+          : { document: destDoc }),
+        address: order.address.street.trim(),
+        complement: order.address.complement?.trim() || undefined,
+        number: order.address.number.trim() || 'S/N',
+        district: order.address.neighborhood.trim() || 'Centro',
+        city: order.address.city.trim(),
+        state_abbr: order.address.state.trim().toUpperCase(),
+        country_id: 'BR',
+        postal_code: order.address.cep.replace(/\D/g, ''),
+      },
+      products: meProducts,
+      volumes: [
+        {
+          height: Math.min(100, Math.max(2, totalHeightCm)),
+          width: Math.min(100, Math.max(11, maxWidthCm)),
+          length: Math.min(100, Math.max(16, maxLengthCm)),
+          weight: Number(Math.max(0.1, Math.min(30, totalWeightKg)).toFixed(3)),
+        },
+      ],
+      options: {
+        insurance_value: me.insuranceEnabled
+          ? Number((order.subtotalCents / 100).toFixed(2))
+          : 0,
+        receipt: false,
+        own_hand: false,
+        reverse: false,
+        non_commercial: !rawInvoiceKey,
+        ...(rawInvoiceKey ? { invoice: { key: rawInvoiceKey } } : {}),
+        platform: "K'enzza Hair",
+        tags: [{ tag: order.orderNsu }],
+      },
+    };
+
+    // 1. Add shipment to Melhor Envio cart
+    const cartResp = await melhorEnvioRequest('/api/v2/me/cart', 'POST', cartPayload, 15000);
+    if (!cartResp.ok || !cartResp.data || Array.isArray(cartResp.data) || !cartResp.data.id) {
+      const apiErr =
+        (cartResp.data && !Array.isArray(cartResp.data) && (cartResp.data.message || cartResp.data.error)) ||
+        'Melhor Envio recusou os dados do envio.';
+      res.status(502).json({
+        error: `Falha ao inserir etiqueta no Melhor Envio: ${String(apiErr).slice(0, 220)}`,
+      });
+      return;
+    }
+
+    const meOrderId = String(cartResp.data.id);
+    const protocol = cartResp.data.protocol ? String(cartResp.data.protocol) : undefined;
+    const priceNum = Number(cartResp.data.price ?? 0);
+    const serviceName = order.shippingServiceName || `Serviço #${requestedServiceId}`;
+    const carrier = order.shippingCarrier || 'Melhor Envio';
+
+    const shipmentRecord: MelhorEnvioShipmentRecord = {
+      orderId: meOrderId,
+      protocol,
+      serviceId: requestedServiceId,
+      serviceName,
+      carrier,
+      status: 'cart',
+      priceCents: Number.isFinite(priceNum) && priceNum > 0 ? Math.round(priceNum * 100) : order.shippingCents,
+      ...(rawInvoiceKey ? { invoiceKey: rawInvoiceKey } : {}),
+      createdAt: new Date().toISOString(),
+    };
+    order.melhorEnvio = shipmentRecord;
+    savePersistedOrders();
+
+    // 2. Pay / checkout shipment from Melhor Envio wallet
+    const checkoutResp = await melhorEnvioRequest(
+      '/api/v2/me/shipment/checkout',
+      'POST',
+      { orders: [meOrderId] },
+      15000
+    );
+    if (!checkoutResp.ok) {
+      const errMsg =
+        (checkoutResp.data &&
+          !Array.isArray(checkoutResp.data) &&
+          (checkoutResp.data.message || checkoutResp.data.error)) ||
+        'Saldo insuficiente na carteira Melhor Envio ou pagamento não autorizado.';
+      shipmentRecord.errorMessage = String(errMsg).slice(0, 220);
+      shipmentRecord.updatedAt = new Date().toISOString();
+      savePersistedOrders();
+      res.status(402).json({
+        error: `Etiqueta adicionada ao carrinho do Melhor Envio (${protocol || meOrderId}), mas não foi possível pagar automaticamente: ${shipmentRecord.errorMessage}`,
+        order,
+      });
+      return;
+    }
+
+    shipmentRecord.status = 'pending';
+
+    // 3. Generate label PDF
+    const genResp = await melhorEnvioRequest(
+      '/api/v2/me/shipment/generate',
+      'POST',
+      { orders: [meOrderId] },
+      15000
+    );
+    if (genResp.ok) {
+      shipmentRecord.status = 'released';
+    }
+
+    // 4. Request public print link & tracking code
+    const [printResp, trackResp] = await Promise.all([
+      melhorEnvioRequest(
+        '/api/v2/me/shipment/print',
+        'POST',
+        { mode: 'public', orders: [meOrderId] },
+        12000
+      ),
+      melhorEnvioRequest(
+        '/api/v2/me/shipment/tracking',
+        'POST',
+        { orders: [meOrderId] },
+        10000
+      ),
+    ]);
+
+    if (printResp.ok && printResp.data && !Array.isArray(printResp.data)) {
+      const candidateUrl = printResp.data.url;
+      if (isSafeMelhorEnvioUrl(candidateUrl)) {
+        shipmentRecord.labelUrl = candidateUrl;
+      }
+    }
+
+    if (trackResp.ok && trackResp.data && !Array.isArray(trackResp.data)) {
+      const info = trackResp.data[meOrderId] as Record<string, unknown> | undefined;
+      if (info && typeof info.tracking === 'string' && info.tracking.trim()) {
+        shipmentRecord.trackingCode = info.tracking.trim().slice(0, 60);
+        order.trackingCode = shipmentRecord.trackingCode;
+      }
+      if (info && typeof info.protocol === 'string' && info.protocol.trim()) {
+        shipmentRecord.protocol = info.protocol.trim();
+      }
+    }
+
+    shipmentRecord.errorMessage = undefined;
+    shipmentRecord.updatedAt = new Date().toISOString();
+    savePersistedOrders();
+
+    res.json({ order, shipment: shipmentRecord });
+  });
+
+  app.post('/api/admin/orders/:orderNsu/melhor-envio/sync', requireAdmin, async (req, res) => {
+    const orderNsu = String(req.params.orderNsu || '').trim();
+    const order = orders.get(orderNsu);
+    if (!order || !order.melhorEnvio?.orderId) {
+      res.status(404).json({ error: 'Etiqueta Melhor Envio não encontrada para este pedido.' });
+      return;
+    }
+
+    const meOrderId = order.melhorEnvio.orderId;
+    const [trackResp, printResp] = await Promise.all([
+      melhorEnvioRequest('/api/v2/me/shipment/tracking', 'POST', { orders: [meOrderId] }, 10000),
+      melhorEnvioRequest(
+        '/api/v2/me/shipment/print',
+        'POST',
+        { mode: 'public', orders: [meOrderId] },
+        10000
+      ),
+    ]);
+
+    if (trackResp.ok && trackResp.data && !Array.isArray(trackResp.data)) {
+      const info = trackResp.data[meOrderId] as Record<string, unknown> | undefined;
+      if (info) {
+        if (typeof info.tracking === 'string' && info.tracking.trim()) {
+          order.melhorEnvio.trackingCode = info.tracking.trim().slice(0, 60);
+          order.trackingCode = order.melhorEnvio.trackingCode;
+        }
+        if (typeof info.status === 'string') {
+          const st = info.status.toLowerCase();
+          if (st === 'released' || st === 'posted' || st === 'delivered' || st === 'cancelled' || st === 'pending') {
+            order.melhorEnvio.status = st;
+          }
+        }
+      }
+    }
+
+    if (printResp.ok && printResp.data && !Array.isArray(printResp.data)) {
+      if (isSafeMelhorEnvioUrl(printResp.data.url)) {
+        order.melhorEnvio.labelUrl = printResp.data.url;
+      }
+    }
+
+    order.melhorEnvio.updatedAt = new Date().toISOString();
+    savePersistedOrders();
+    res.json({ order });
+  });
+
+  app.post('/api/admin/orders/:orderNsu/melhor-envio/cancel', requireAdmin, async (req, res) => {
+    const orderNsu = String(req.params.orderNsu || '').trim();
+    const order = orders.get(orderNsu);
+    if (!order || !order.melhorEnvio?.orderId) {
+      res.status(404).json({ error: 'Etiqueta Melhor Envio não encontrada para este pedido.' });
+      return;
+    }
+
+    const meOrderId = order.melhorEnvio.orderId;
+    const cancelResp = await melhorEnvioRequest(
+      '/api/v2/me/shipment/cancel',
+      'POST',
+      {
+        order: {
+          id: meOrderId,
+          reason_id: '2',
+          description: 'Cancelado pelo administrador na loja',
+        },
+      },
+      12000
+    );
+
+    if (!cancelResp.ok) {
+      res.status(502).json({
+        error: 'Não foi possível cancelar esta etiqueta no Melhor Envio (ela pode já ter sido postada).',
+      });
+      return;
+    }
+
+    order.melhorEnvio.status = 'cancelled';
+    order.melhorEnvio.updatedAt = new Date().toISOString();
+    savePersistedOrders();
+    res.json({ order });
   });
 
   app.post('/api/admin/integrations/test-evolution', requireAdmin, async (req, res) => {
@@ -2259,6 +3304,76 @@ async function createServer() {
     });
   });
 
+  // 4b. Real-Time Freight Calculation (Melhor Envio API v2 with product dimensions + fallback)
+  app.post('/api/shipping/calculate', async (req, res) => {
+    const cepDigits = String(req.body?.cep || '').replace(/\D/g, '');
+    if (!/^\d{8}$/.test(cepDigits)) {
+      res.status(400).json({ error: 'CEP inválido. Digite os 8 números.' });
+      return;
+    }
+
+    const rawItems = Array.isArray(req.body?.items) ? req.body.items : [];
+    if (rawItems.length === 0 || rawItems.length > 40) {
+      res.status(400).json({ error: 'Informe os itens da sacola para calcular o frete.' });
+      return;
+    }
+
+    // Determine authoritative profile from Bearer token (salon price only if connected salon)
+    const authHeader = req.headers.authorization;
+    const token =
+      authHeader && authHeader.startsWith('Bearer ')
+        ? authHeader.slice('Bearer '.length).trim()
+        : '';
+    let accountType: AccountProfileType = 'consumer';
+    if (token) {
+      const phone = verifySessionToken(token);
+      if (phone) {
+        const connectedUser = users.get(phone);
+        if (connectedUser && connectedUser.accountType === 'professional') {
+          accountType = 'professional';
+        }
+      }
+    }
+
+    const resolvedItems: Array<{
+      product: Product;
+      variant: ProductVariant;
+      quantity: number;
+      unitPriceCents: number;
+    }> = [];
+    let subtotalCents = 0;
+
+    for (const item of rawItems) {
+      const productId = typeof item?.productId === 'string' ? item.productId : '';
+      const variantId = typeof item?.variantId === 'string' ? item.variantId : '';
+      const quantity = Number(item?.quantity);
+      if (!Number.isInteger(quantity) || quantity < 1 || quantity > 50) continue;
+      const found = findLiveCatalogVariant(productId, variantId);
+      if (!found) continue;
+      const unitPriceCents = getLiveUnitPriceCents(found.variant, accountType);
+      subtotalCents += unitPriceCents * quantity;
+      resolvedItems.push({
+        product: found.product,
+        variant: found.variant,
+        quantity,
+        unitPriceCents,
+      });
+    }
+
+    if (resolvedItems.length === 0) {
+      res.status(400).json({ error: 'Nenhum produto válido encontrado para cotação.' });
+      return;
+    }
+
+    const result = await calculateRealShippingQuotes(cepDigits, resolvedItems, subtotalCents);
+    res.json({
+      cep: cepDigits,
+      provider: result.provider,
+      quotes: result.quotes,
+      shippingOptions: result.shippingOptions,
+    });
+  });
+
   // 5. Create InfinitePay Checkout Link (Authoritative Server Pricing)
   app.post('/api/checkout/infinitepay', requireAuth, async (req: AuthenticatedRequest, res) => {
     const user = users.get(req.userPhone!);
@@ -2338,6 +3453,12 @@ async function createServer() {
 
     // Authoritative server-side price computation
     const resolvedItems: OrderItemRecord[] = [];
+    const shippingCalcItems: Array<{
+      product: Product;
+      variant: ProductVariant;
+      quantity: number;
+      unitPriceCents: number;
+    }> = [];
     let subtotalCents = 0;
 
     for (const item of rawItems) {
@@ -2360,6 +3481,13 @@ async function createServer() {
       const totalPriceCents = unitPriceCents * quantity;
       subtotalCents += totalPriceCents;
 
+      shippingCalcItems.push({
+        product: found.product,
+        variant: found.variant,
+        quantity,
+        unitPriceCents,
+      });
+
       resolvedItems.push({
         productId: found.product.id,
         variantId: found.variant.id,
@@ -2372,19 +3500,30 @@ async function createServer() {
       });
     }
 
-    const shippingOptions = calculateShippingOptions(cepDigits, subtotalCents);
-    let shippingMethod: 'pac' | 'sedex' | 'free' =
-      req.body?.shippingMethod === 'sedex'
-        ? 'sedex'
-        : req.body?.shippingMethod === 'free' && shippingOptions.free.available
-        ? 'free'
-        : 'pac';
+    // Authoritative server-side shipping resolution (Melhor Envio or fallback)
+    const shippingCalc = await calculateRealShippingQuotes(
+      cepDigits,
+      shippingCalcItems,
+      subtotalCents
+    );
+    const requestedShippingMethod =
+      typeof req.body?.shippingMethod === 'string' ? req.body.shippingMethod.trim() : '';
+    const requestedServiceId =
+      req.body?.shippingServiceId !== undefined ? Number(req.body.shippingServiceId) : undefined;
 
-    if (shippingMethod === 'pac' && shippingOptions.free.available) {
-      shippingMethod = 'free';
+    let selectedQuote = shippingCalc.quotes.find((q) => q.id === requestedShippingMethod);
+    if (!selectedQuote && Number.isInteger(requestedServiceId)) {
+      selectedQuote = shippingCalc.quotes.find(
+        (q) => q.serviceId === requestedServiceId && q.provider !== 'free'
+      );
+    }
+    if (!selectedQuote) {
+      selectedQuote =
+        shippingCalc.quotes.find((q) => q.id === 'free') || shippingCalc.quotes[0];
     }
 
-    const shippingCents = shippingOptions[shippingMethod].priceCents;
+    const shippingMethod = selectedQuote.id;
+    const shippingCents = selectedQuote.priceCents;
     const pixDiscountCents =
       paymentMethod === 'pix'
         ? Math.round(subtotalCents * storeSettings.pixDiscountRate)
@@ -2415,7 +3554,7 @@ async function createServer() {
 
     if (shippingCents > 0) {
       infinitePayItems.push({
-        description: `Frete ${shippingOptions[shippingMethod].label}`,
+        description: `Frete ${selectedQuote.label}`,
         price: shippingCents,
         quantity: 1,
       });
@@ -2477,6 +3616,11 @@ async function createServer() {
       paymentMethod,
       installments,
       shippingMethod,
+      shippingProvider: selectedQuote.provider,
+      shippingServiceId: selectedQuote.serviceId,
+      shippingServiceName: selectedQuote.label,
+      shippingCarrier: selectedQuote.carrier,
+      shippingDays: selectedQuote.days,
       shippingCents,
       subtotalCents,
       pixDiscountCents,
@@ -2490,6 +3634,7 @@ async function createServer() {
     };
 
     orders.set(orderNsu, order);
+    savePersistedOrders();
 
     res.json({
       mode,
@@ -2551,6 +3696,7 @@ async function createServer() {
             order.transactionNsu = transactionNsu;
             order.slug = slug;
             order.paidAt = new Date().toISOString();
+            savePersistedOrders();
             notifyOrderPaidViaWhatsApp(order);
             res.json({ paid: true, order });
             return;
@@ -2570,6 +3716,7 @@ async function createServer() {
       order.status = 'paid';
       order.transactionNsu = `IP-SANDBOX-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
       order.paidAt = new Date().toISOString();
+      savePersistedOrders();
       notifyOrderPaidViaWhatsApp(order);
       res.json({ paid: true, order });
       return;
@@ -2623,6 +3770,7 @@ async function createServer() {
             order.transactionNsu = transactionNsu;
             order.slug = slug;
             order.paidAt = new Date().toISOString();
+            savePersistedOrders();
             if (wasPending) {
               notifyOrderPaidViaWhatsApp(order);
             }

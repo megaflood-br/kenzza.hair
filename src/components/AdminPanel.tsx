@@ -4,6 +4,7 @@ import {
   Check,
   CheckCircle2,
   CreditCard,
+  Image as ImageIcon,
   KeyRound,
   LayoutDashboard,
   Lock,
@@ -13,6 +14,7 @@ import {
   Pencil,
   Percent,
   Plus,
+  Printer,
   QrCode,
   RefreshCw,
   Search,
@@ -38,8 +40,12 @@ import {
   type AdminIntegrationsConfig,
   type IntegrationStatus,
   type OrderRecord,
+  type StoreBannersConfig,
   type StoreSettings,
 } from '../types/store';
+import { AdminBannersTab } from './AdminBannersTab';
+import { AdminMelhorEnvioSection } from './AdminMelhorEnvioSection';
+import { AdminOrderLabelModal } from './AdminOrderLabelModal';
 import { AdminProductEditorModal } from './AdminProductEditorModal';
 
 interface AdminPanelProps {
@@ -47,7 +53,7 @@ interface AdminPanelProps {
   onCatalogMutated: () => void;
 }
 
-type AdminTab = 'overview' | 'orders' | 'catalog' | 'customers' | 'integrations';
+type AdminTab = 'overview' | 'orders' | 'catalog' | 'banners' | 'customers' | 'integrations';
 
 interface OverviewMetrics {
   totalRevenueCents: number;
@@ -100,8 +106,33 @@ export function AdminPanel({ onBackToStore, onCatalogMutated }: AdminPanelProps)
     otpMessageTemplate: '',
     paidMessageTemplate: '',
     shippedMessageTemplate: '',
+    melhorEnvio: {
+      enabled: false,
+      sandbox: true,
+      fromCep: '01310100',
+      senderName: "K'enzza Hair Professional",
+      senderPhone: '',
+      senderEmail: '',
+      senderDocument: '',
+      senderStateRegister: '',
+      senderAddress: '',
+      senderNumber: '',
+      senderComplement: '',
+      senderNeighborhood: '',
+      senderCity: 'São Paulo',
+      senderState: 'SP',
+      contactEmail: 'logistica@kenzza.hair',
+      enabledServices: '1,2,3,4,17',
+      extraDays: 1,
+      insuranceEnabled: true,
+    },
+  });
+  const [banners, setBanners] = useState<StoreBannersConfig>({
+    announcement: { enabled: true, text: '' },
+    heroBanners: [],
   });
   const [orders, setOrders] = useState<OrderRecord[]>([]);
+  const [labelModalOrder, setLabelModalOrder] = useState<OrderRecord | null>(null);
   const [customers, setCustomers] = useState<AdminCustomerRecord[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
   const [feedback, setFeedback] = useState<string | null>(null);
@@ -202,7 +233,17 @@ export function AdminPanel({ onBackToStore, onCatalogMutated }: AdminPanelProps)
         setSettings(ov.settings);
         setIntegrations(ov.integrations);
         if (ov.integrationsConfig) {
-          setIntConfig(ov.integrationsConfig);
+          setIntConfig((prev) => ({
+            ...prev,
+            ...ov.integrationsConfig,
+            melhorEnvio: {
+              ...prev.melhorEnvio,
+              ...(ov.integrationsConfig.melhorEnvio || {}),
+            },
+          }));
+        }
+        if (ov.banners) {
+          setBanners(ov.banners);
         }
         setProDiscountInput(String(Math.round(ov.settings.professionalDiscountRate * 100)));
         setPixDiscountInput(String(Math.round(ov.settings.pixDiscountRate * 100)));
@@ -503,7 +544,7 @@ export function AdminPanel({ onBackToStore, onCatalogMutated }: AdminPanelProps)
       }
       if (data.integrationsConfig) setIntConfig(data.integrationsConfig);
       if (data.integrations) setIntegrations(data.integrations);
-      flash('Configurações InfinitePay e Evolution API salvas no servidor.');
+      flash('Configurações de InfinitePay, Evolution API e Melhor Envio salvas no servidor.');
       onCatalogMutated();
     } catch {
       flashError('Falha ao salvar configurações.');
@@ -819,10 +860,11 @@ export function AdminPanel({ onBackToStore, onCatalogMutated }: AdminPanelProps)
   // --- AUTHENTICATED ADMIN DASHBOARD ---
   const navItems: Array<{ id: AdminTab; label: string; icon: typeof LayoutDashboard }> = [
     { id: 'overview', label: 'Visão Geral', icon: LayoutDashboard },
-    { id: 'orders', label: 'Pedidos', icon: ShoppingBag },
+    { id: 'orders', label: 'Pedidos & Etiquetas', icon: ShoppingBag },
     { id: 'catalog', label: 'Produtos & Preços', icon: Package },
+    { id: 'banners', label: 'Banners da Loja', icon: ImageIcon },
     { id: 'customers', label: 'Clientes & Salões', icon: Users },
-    { id: 'integrations', label: 'InfinitePay & WhatsApp', icon: Settings },
+    { id: 'integrations', label: 'Integrações & Frete', icon: Settings },
   ];
 
   const currentTabLabel =
@@ -1256,7 +1298,26 @@ export function AdminPanel({ onBackToStore, onCatalogMutated }: AdminPanelProps)
                                 <option value="shipped">Enviado (+WhatsApp)</option>
                                 <option value="cancelled">Cancelado</option>
                               </select>
+                              <button
+                                type="button"
+                                onClick={() => setLabelModalOrder(order)}
+                                className={`inline-flex h-8 items-center gap-1.5 rounded-md border px-2.5 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                                  order.melhorEnvio && order.melhorEnvio.status !== 'cancelled'
+                                    ? 'border-[#15803D] bg-[#F0FDF4] text-[#15803D] hover:bg-[#DCFCE7]'
+                                    : 'border-[#111113] bg-[#111113] text-white hover:bg-[#27272A]'
+                                }`}
+                              >
+                                <Printer className="h-3.5 w-3.5" />
+                                {order.melhorEnvio && order.melhorEnvio.status !== 'cancelled'
+                                  ? 'Etiqueta PDF'
+                                  : 'Gerar Etiqueta'}
+                              </button>
                             </div>
+                            {order.shippingServiceName && (
+                              <p className="mt-1 text-[11px] text-[#71717A]">
+                                Envio: {order.shippingServiceName} ({formatBRL(order.shippingCents)})
+                              </p>
+                            )}
                           </td>
                         </tr>
                       ))}
@@ -1264,7 +1325,36 @@ export function AdminPanel({ onBackToStore, onCatalogMutated }: AdminPanelProps)
                   </table>
                 )}
               </div>
+
+              {labelModalOrder && adminToken && (
+                <AdminOrderLabelModal
+                  order={labelModalOrder}
+                  adminToken={adminToken}
+                  onClose={() => setLabelModalOrder(null)}
+                  onOrderUpdated={(updated) => {
+                    setOrders((prev) =>
+                      prev.map((o) => (o.orderNsu === updated.orderNsu ? updated : o))
+                    );
+                    setLabelModalOrder(updated);
+                  }}
+                  onFlash={flash}
+                />
+              )}
             </div>
+          )}
+
+          {/* TAB: BANNERS */}
+          {activeTab === 'banners' && adminToken && (
+            <AdminBannersTab
+              adminToken={adminToken}
+              initialBanners={banners}
+              onSaved={(nextBanners) => {
+                setBanners(nextBanners);
+                onCatalogMutated();
+              }}
+              onFlash={flash}
+              onError={flashError}
+            />
           )}
 
           {/* TAB: CATALOG */}
@@ -1888,6 +1978,18 @@ export function AdminPanel({ onBackToStore, onCatalogMutated }: AdminPanelProps)
                     </div>
                   </div>
                 </div>
+
+                {/* Melhor Envio Shipping & Labels Configuration */}
+                {adminToken && (
+                  <AdminMelhorEnvioSection
+                    adminToken={adminToken}
+                    config={intConfig.melhorEnvio}
+                    tokenInEnv={Boolean(integrations?.melhorEnvioTokenInEnv)}
+                    onChange={(nextMe) =>
+                      setIntConfig((prev) => ({ ...prev, melhorEnvio: nextMe }))
+                    }
+                  />
+                )}
               </form>
 
               {/* Direct WhatsApp QR Code Connection (Evolution API) */}
@@ -2127,6 +2229,12 @@ export function AdminPanel({ onBackToStore, onCatalogMutated }: AdminPanelProps)
                     envKey: 'INFINITEPAY_API_KEY',
                     active: Boolean(integrations?.infinitePayApiKeyInEnv),
                     required: 'Opcional (recursos avançados de checkout)',
+                  },
+                  {
+                    name: 'Token Melhor Envio (Fretes e Etiquetas)',
+                    envKey: 'MELHOR_ENVIO_TOKEN',
+                    active: Boolean(integrations?.melhorEnvioTokenInEnv),
+                    required: 'Obrigatório para cotação real e emissão de etiquetas',
                   },
                   {
                     name: 'Credenciais Twilio SMS',

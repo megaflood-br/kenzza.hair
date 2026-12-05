@@ -27,8 +27,8 @@ import {
   maskCep,
   maskCpfCnpj,
   type CartItem,
-  type CepLookupResult,
   type OrderRecord,
+  type ShippingQuoteOption,
   type StoreSettings,
   type UserProfile,
 } from '../types/store';
@@ -86,10 +86,9 @@ export function ExpressCheckout({
   const [stateUf, setStateUf] = useState(user?.savedAddress?.state || '');
   const [cepLoading, setCepLoading] = useState(false);
   const [cepError, setCepError] = useState<string | null>(null);
-  const [shippingQuote, setShippingQuote] = useState<CepLookupResult['shippingOptions'] | null>(
-    null
-  );
-  const [shippingMethod, setShippingMethod] = useState<'free' | 'pac' | 'sedex'>('pac');
+  const [shippingQuotes, setShippingQuotes] = useState<ShippingQuoteOption[]>([]);
+  const [shippingProvider, setShippingProvider] = useState<'melhor_envio' | 'fallback'>('fallback');
+  const [shippingMethod, setShippingMethod] = useState<string>('pac');
 
   // Payment state
   const [paymentMethod, setPaymentMethod] = useState<'pix' | 'credit_card'>(
@@ -141,17 +140,47 @@ export function ExpressCheckout({
   const subtotalCents = resolvedItems.reduce((sum, i) => sum + i.lineTotalCents, 0);
   const qualifiesFree = subtotalCents >= freeThresholdCents;
 
-  const activeShippingCents = shippingQuote
-    ? shippingMethod === 'free' && shippingQuote.free.available
-      ? 0
-      : shippingMethod === 'sedex'
-      ? shippingQuote.sedex.priceCents
-      : qualifiesFree
-      ? 0
-      : shippingQuote.pac.priceCents
-    : qualifiesFree
-    ? 0
-    : basePacCents;
+  const fallbackQuotes: ShippingQuoteOption[] = [
+    qualifiesFree
+      ? {
+          id: 'free',
+          provider: 'free',
+          serviceId: 1,
+          carrier: 'Correios',
+          label: "Frete Grátis K'enzza",
+          days: '3 a 5 dias úteis',
+          deliveryDays: 5,
+          priceCents: 0,
+          available: true,
+        }
+      : {
+          id: 'pac',
+          provider: 'fallback',
+          serviceId: 1,
+          carrier: 'Correios',
+          label: 'Correios PAC',
+          days: '4 a 6 dias úteis',
+          deliveryDays: 6,
+          priceCents: basePacCents,
+          available: true,
+        },
+    {
+      id: 'sedex',
+      provider: 'fallback',
+      serviceId: 2,
+      carrier: 'Correios',
+      label: 'SEDEX Expresso',
+      days: '1 a 2 dias úteis',
+      deliveryDays: 2,
+      priceCents: baseSedexCents,
+      available: true,
+    },
+  ];
+
+  const displayedShippingQuotes = shippingQuotes.length > 0 ? shippingQuotes : fallbackQuotes;
+  const selectedShippingOption =
+    displayedShippingQuotes.find((q) => q.id === shippingMethod) || displayedShippingQuotes[0];
+  const activeShippingCents = selectedShippingOption?.priceCents ?? (qualifiesFree ? 0 : basePacCents);
 
   const pixDiscountCents =
     paymentMethod === 'pix' ? Math.round(subtotalCents * pixDiscountRate) : 0;
@@ -184,21 +213,40 @@ export function ExpressCheckout({
     setCepLoading(true);
     setCepError(null);
     try {
-      const resp = await fetch(
-        `/api/cep/${digits}?subtotalCents=${encodeURIComponent(String(subtotalCents))}`
-      );
-      const data = await resp.json();
-      if (!resp.ok) {
-        setCepError(data.error || 'CEP não encontrado.');
-        return;
+      const [cepResp, quoteResp] = await Promise.all([
+        fetch(`/api/cep/${digits}?subtotalCents=${encodeURIComponent(String(subtotalCents))}`),
+        fetch('/api/shipping/calculate', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+          },
+          body: JSON.stringify({
+            cep: digits,
+            items,
+          }),
+        }),
+      ]);
+
+      const cepData = await cepResp.json();
+      if (!cepResp.ok) {
+        setCepError(cepData.error || 'CEP não encontrado.');
+      } else {
+        if (cepData.street) setStreet(cepData.street);
+        if (cepData.neighborhood) setNeighborhood(cepData.neighborhood);
+        if (cepData.city) setCity(cepData.city);
+        if (cepData.state) setStateUf(cepData.state);
       }
-      if (data.street) setStreet(data.street);
-      if (data.neighborhood) setNeighborhood(data.neighborhood);
-      if (data.city) setCity(data.city);
-      if (data.state) setStateUf(data.state);
-      if (data.shippingOptions) {
-        setShippingQuote(data.shippingOptions);
-        setShippingMethod(data.shippingOptions.free.available ? 'free' : 'pac');
+
+      if (quoteResp.ok) {
+        const quoteData = await quoteResp.json();
+        if (Array.isArray(quoteData.quotes) && quoteData.quotes.length > 0) {
+          setShippingQuotes(quoteData.quotes);
+          setShippingProvider(
+            quoteData.provider === 'melhor_envio' ? 'melhor_envio' : 'fallback'
+          );
+          setShippingMethod(quoteData.quotes[0].id);
+        }
       }
     } catch {
       setCepError('Não foi possível consultar o CEP automaticamente. Preencha manualmente.');
@@ -228,7 +276,8 @@ export function ExpressCheckout({
           accountType: accountProfile,
           paymentMethod,
           installments: Math.min(installments, maxInstallments),
-          shippingMethod,
+          shippingMethod: selectedShippingOption?.id || shippingMethod,
+          shippingServiceId: selectedShippingOption?.serviceId,
           address: {
             cep,
             street,
@@ -799,54 +848,47 @@ export function ExpressCheckout({
               </div>
             </div>
 
-            {/* Shipping options */}
-            <div className="mt-5 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-              <button
-                type="button"
-                onClick={() => setShippingMethod(qualifiesFree ? 'free' : 'pac')}
-                className={`flex items-center justify-between rounded-lg border px-4 py-3 text-left transition-colors ${
-                  shippingMethod === 'pac' || shippingMethod === 'free'
-                    ? 'border-[#111113] bg-white'
-                    : 'border-[#E6E3DD] bg-transparent hover:border-[#C7C2B8]'
-                }`}
-              >
-                <div>
-                  <span className="flex items-center gap-1.5 text-xs font-semibold text-[#111113]">
-                    <Truck className="h-3.5 w-3.5 text-[#8C6D32]" />
-                    {qualifiesFree ? 'Frete Grátis K\'enzza' : 'Correios PAC'}
-                  </span>
-                  <span className="mt-0.5 block text-[11px] text-[#71717A]">
-                    {shippingQuote?.pac.days || '4 a 6 dias úteis'}
-                  </span>
-                </div>
-                <span className="text-xs font-bold text-[#15803D] tabular-nums">
-                  {qualifiesFree
-                    ? 'Grátis'
-                    : formatBRL(shippingQuote?.pac.priceCents ?? basePacCents)}
-                </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setShippingMethod('sedex')}
-                className={`flex items-center justify-between rounded-lg border px-4 py-3 text-left transition-colors ${
-                  shippingMethod === 'sedex'
-                    ? 'border-[#111113] bg-white'
-                    : 'border-[#E6E3DD] bg-transparent hover:border-[#C7C2B8]'
-                }`}
-              >
-                <div>
-                  <span className="block text-xs font-semibold text-[#111113]">
-                    SEDEX Expresso
-                  </span>
-                  <span className="mt-0.5 block text-[11px] text-[#71717A]">
-                    {shippingQuote?.sedex.days || '1 a 2 dias úteis'}
-                  </span>
-                </div>
-                <span className="text-xs font-bold text-[#111113] tabular-nums">
-                  {formatBRL(shippingQuote?.sedex.priceCents ?? baseSedexCents)}
-                </span>
-              </button>
+            {/* Dynamic Shipping Options (Melhor Envio real-time quotes + fallback) */}
+            <div className="mt-5 space-y-2.5">
+              {shippingProvider === 'melhor_envio' && (
+                <p className="text-[11px] font-medium text-[#8C6D32]">
+                  Fretes calculados em tempo real via Melhor Envio com peso e dimensões dos produtos
+                </p>
+              )}
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                {displayedShippingQuotes.map((quote) => {
+                  const isSelected = selectedShippingOption?.id === quote.id;
+                  return (
+                    <button
+                      key={quote.id}
+                      type="button"
+                      onClick={() => setShippingMethod(quote.id)}
+                      className={`flex items-center justify-between gap-3 rounded-lg border px-4 py-3 text-left transition-colors ${
+                        isSelected
+                          ? 'border-[#111113] bg-white'
+                          : 'border-[#E6E3DD] bg-transparent hover:border-[#C7C2B8]'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <span className="flex items-center gap-1.5 text-xs font-semibold text-[#111113] truncate">
+                          <Truck className="h-3.5 w-3.5 shrink-0 text-[#8C6D32]" />
+                          <span className="truncate">{quote.label}</span>
+                        </span>
+                        <span className="mt-0.5 block text-[11px] text-[#71717A]">
+                          {quote.days}
+                        </span>
+                      </div>
+                      <span
+                        className={`shrink-0 text-xs font-bold tabular-nums ${
+                          quote.priceCents === 0 ? 'text-[#15803D]' : 'text-[#111113]'
+                        }`}
+                      >
+                        {quote.priceCents === 0 ? 'Grátis' : formatBRL(quote.priceCents)}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
           </div>
 

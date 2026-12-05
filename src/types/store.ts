@@ -26,6 +26,20 @@ export interface CartItem {
   quantity: number;
 }
 
+export interface ShippingQuoteOption {
+  id: string;
+  provider: 'melhor_envio' | 'fallback' | 'free';
+  serviceId?: number;
+  carrier: string;
+  label: string;
+  days: string;
+  deliveryDays: number;
+  priceCents: number;
+  originalPriceCents?: number;
+  companyPicture?: string;
+  available: boolean;
+}
+
 export interface ShippingOption {
   id: 'free' | 'pac' | 'sedex';
   label: string;
@@ -41,6 +55,8 @@ export interface CepLookupResult {
   city: string;
   state: string;
   manualEntry?: boolean;
+  shippingProvider?: 'melhor_envio' | 'fallback';
+  shippingQuotes?: ShippingQuoteOption[];
   shippingOptions: {
     free: ShippingOption;
     pac: ShippingOption;
@@ -59,6 +75,22 @@ export interface OrderItemRecord {
   totalPriceCents: number;
 }
 
+export interface MelhorEnvioShipmentRecord {
+  orderId: string;
+  protocol?: string;
+  serviceId: number;
+  serviceName: string;
+  carrier: string;
+  status: 'cart' | 'pending' | 'released' | 'posted' | 'delivered' | 'cancelled' | 'error';
+  labelUrl?: string;
+  trackingCode?: string;
+  priceCents?: number;
+  invoiceKey?: string;
+  createdAt: string;
+  updatedAt?: string;
+  errorMessage?: string;
+}
+
 export interface OrderRecord {
   orderNsu: string;
   phone: string;
@@ -67,7 +99,12 @@ export interface OrderRecord {
   accountType: AccountProfileType;
   paymentMethod: 'pix' | 'credit_card';
   installments: number;
-  shippingMethod: 'pac' | 'sedex' | 'free';
+  shippingMethod: string;
+  shippingProvider?: 'melhor_envio' | 'fallback' | 'free';
+  shippingServiceId?: number;
+  shippingServiceName?: string;
+  shippingCarrier?: string;
+  shippingDays?: string;
   shippingCents: number;
   subtotalCents: number;
   pixDiscountCents: number;
@@ -76,6 +113,7 @@ export interface OrderRecord {
   address: SavedAddress;
   status: 'pending_payment' | 'paid' | 'shipped' | 'cancelled';
   trackingCode?: string;
+  melhorEnvio?: MelhorEnvioShipmentRecord;
   mode: 'live' | 'sandbox';
   checkoutUrl?: string;
   transactionNsu?: string;
@@ -98,6 +136,27 @@ export interface StoreSettings {
   enableSms: boolean;
 }
 
+export interface MelhorEnvioConfig {
+  enabled: boolean;
+  sandbox: boolean;
+  fromCep: string;
+  senderName: string;
+  senderPhone: string;
+  senderEmail: string;
+  senderDocument: string;
+  senderStateRegister: string;
+  senderAddress: string;
+  senderNumber: string;
+  senderComplement: string;
+  senderNeighborhood: string;
+  senderCity: string;
+  senderState: string;
+  contactEmail: string;
+  enabledServices: string;
+  extraDays: number;
+  insuranceEnabled: boolean;
+}
+
 export interface AdminIntegrationsConfig {
   storeName: string;
   appUrl: string;
@@ -107,6 +166,7 @@ export interface AdminIntegrationsConfig {
   otpMessageTemplate: string;
   paidMessageTemplate: string;
   shippedMessageTemplate: string;
+  melhorEnvio: MelhorEnvioConfig;
 }
 
 export interface IntegrationStatus {
@@ -117,7 +177,44 @@ export interface IntegrationStatus {
   evolutionApiKeyInEnv: boolean;
   whatsappProvider?: string;
   smsConfigured: boolean;
+  melhorEnvioConfigured: boolean;
+  melhorEnvioTokenInEnv: boolean;
+  melhorEnvioSandbox: boolean;
   adminPasswordFromEnv?: boolean;
+}
+
+export type BannerCtaAction =
+  | 'catalog'
+  | 'tratamentos'
+  | 'coloracao'
+  | 'home_care'
+  | 'salon_login'
+  | 'custom_url';
+
+export interface HeroBannerItem {
+  id: string;
+  active: boolean;
+  order: number;
+  layout: 'split' | 'full_image';
+  showTextOverlay: boolean;
+  kicker: string;
+  title: string;
+  subtitle: string;
+  ctaLabel: string;
+  ctaAction: BannerCtaAction;
+  ctaUrl?: string;
+  imageUrl: string;
+  mobileImageUrl?: string;
+}
+
+export interface AnnouncementBannerConfig {
+  enabled: boolean;
+  text: string;
+}
+
+export interface StoreBannersConfig {
+  announcement: AnnouncementBannerConfig;
+  heroBanners: HeroBannerItem[];
 }
 
 export interface AdminCustomerRecord extends UserProfile {

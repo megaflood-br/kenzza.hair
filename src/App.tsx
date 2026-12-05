@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ArrowRight,
   Check,
+  ChevronLeft,
+  ChevronRight,
   CreditCard,
   Lock,
   MessageCircle,
@@ -29,9 +31,31 @@ import { OrdersDrawer } from './components/OrdersDrawer';
 import { OtpAuthPanel } from './components/OtpAuthPanel';
 import { ProductDetailModal } from './components/ProductDetailModal';
 import { ProductMedia } from './components/ProductMedia';
-import type { CartItem, OrderRecord, StoreSettings, UserProfile } from './types/store';
+import type {
+  CartItem,
+  HeroBannerItem,
+  OrderRecord,
+  StoreBannersConfig,
+  StoreSettings,
+  UserProfile,
+} from './types/store';
 
 const HERO_IMAGE = '/src/assets/images/hero_kenzza_salon_1796348734133.jpg';
+
+const DEFAULT_HERO_BANNER: HeroBannerItem = {
+  id: 'hero-principal-kenzza',
+  active: true,
+  order: 0,
+  layout: 'split',
+  showTextOverlay: true,
+  kicker: "K'enzza Hair Professional · kenzza.com.br",
+  title: 'Engenharia capilar de salão com compra em segundos.',
+  subtitle:
+    'Reconstrução molecular, coloração KColor e nutrição botânica Ecotherapy. Entre sem senha via WhatsApp ou SMS e finalize com Pix ou 12x seguros na InfinitePay.',
+  ctaLabel: 'Explorar catálogo',
+  ctaAction: 'catalog',
+  imageUrl: HERO_IMAGE,
+};
 
 const CATEGORIES: Array<{ id: 'all' | ProductCategory; label: string }> = [
   { id: 'all', label: 'Todos' },
@@ -62,6 +86,11 @@ export default function App() {
     enableSms: true,
   });
 
+  const [storeBanners, setStoreBanners] = useState<StoreBannersConfig>({
+    announcement: { enabled: true, text: '' },
+    heroBanners: [DEFAULT_HERO_BANNER],
+  });
+  const [activeSlideIndex, setActiveSlideIndex] = useState(0);
   const [showAnnouncement, setShowAnnouncement] = useState(true);
   const [activeCategory, setActiveCategory] = useState<'all' | ProductCategory>('all');
   const [searchQuery, setSearchQuery] = useState('');
@@ -84,7 +113,7 @@ export default function App() {
   const [orders, setOrders] = useState<OrderRecord[]>([]);
   const [ordersLoading, setOrdersLoading] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
-  const [heroImgError, setHeroImgError] = useState(false);
+  const [failedBannerIds, setFailedBannerIds] = useState<Record<string, boolean>>({});
 
   // Salon pricing is strictly locked unless customer account is connected
   const isSalonConnected = Boolean(user && authToken && user.accountType === 'professional');
@@ -102,6 +131,19 @@ export default function App() {
         const data = await resp.json();
         if (Array.isArray(data.products)) setCatalogProducts(data.products);
         if (data.settings) setStoreSettings(data.settings);
+        if (data.banners && typeof data.banners === 'object') {
+          setStoreBanners({
+            announcement: {
+              enabled: data.banners.announcement?.enabled !== false,
+              text: String(data.banners.announcement?.text || ''),
+            },
+            heroBanners:
+              Array.isArray(data.banners.heroBanners) && data.banners.heroBanners.length > 0
+                ? data.banners.heroBanners
+                : [DEFAULT_HERO_BANNER],
+          });
+          setActiveSlideIndex(0);
+        }
       }
     } catch {
       // Keep initial fallback catalog
@@ -111,6 +153,48 @@ export default function App() {
   useEffect(() => {
     void fetchLiveCatalog();
   }, [fetchLiveCatalog]);
+
+  const activeHeroBanners = useMemo(() => {
+    const visible = storeBanners.heroBanners.filter((b) => b.active);
+    return visible.length > 0 ? visible : [DEFAULT_HERO_BANNER];
+  }, [storeBanners.heroBanners]);
+
+  useEffect(() => {
+    if (activeHeroBanners.length <= 1 || view !== 'store') return;
+    if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
+    const timer = window.setInterval(() => {
+      setActiveSlideIndex((prev) => (prev + 1) % activeHeroBanners.length);
+    }, 7000);
+    return () => window.clearInterval(timer);
+  }, [activeHeroBanners.length, view]);
+
+  function handleBannerAction(banner: HeroBannerItem) {
+    if (banner.ctaAction === 'tratamentos') {
+      navigateToCategory('tratamentos');
+    } else if (banner.ctaAction === 'coloracao') {
+      navigateToCategory('coloracao');
+    } else if (banner.ctaAction === 'home_care') {
+      navigateToCategory('home_care');
+    } else if (banner.ctaAction === 'salon_login') {
+      void handleSelectPricingProfile('professional');
+    } else if (banner.ctaAction === 'custom_url' && banner.ctaUrl) {
+      if (banner.ctaUrl.startsWith('#')) {
+        document
+          .getElementById(banner.ctaUrl.slice(1))
+          ?.scrollIntoView({ behavior: 'smooth' });
+      } else if (banner.ctaUrl.startsWith('/') && !banner.ctaUrl.startsWith('//')) {
+        window.history.pushState({}, '', banner.ctaUrl);
+      } else if (banner.ctaUrl.startsWith('https://')) {
+        const link = document.createElement('a');
+        link.href = banner.ctaUrl;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        link.click();
+      }
+    } else {
+      document.getElementById('catalogo')?.scrollIntoView({ behavior: 'smooth' });
+    }
+  }
 
   useEffect(() => {
     function handlePopState() {
@@ -309,16 +393,24 @@ export default function App() {
 
   const pixDiscountPercent = Math.round(storeSettings.pixDiscountRate * 100);
 
+  const currentBanner =
+    activeHeroBanners[activeSlideIndex % activeHeroBanners.length] || DEFAULT_HERO_BANNER;
+
   return (
     <div className="min-h-screen bg-[#FAF9F7] text-[#111113]">
-      {/* Slim Dismissible Announcement Bar (<= 36px) */}
-      {showAnnouncement && (
+      {/* Slim Dismissible Announcement Bar (<= 36px, editable in /admin -> Banners) */}
+      {showAnnouncement && storeBanners.announcement.enabled && (
         <div className="bg-[#111113] text-[#FAF9F7]">
           <div className="mx-auto flex h-9 max-w-[1440px] items-center justify-between px-4 text-xs sm:px-8">
             <span className="w-6 shrink-0" aria-hidden="true" />
             <p className="truncate text-center font-medium tracking-wide tabular-nums">
-              Frete grátis acima de {formatBRL(storeSettings.freeShippingThresholdCents)} ·{' '}
-              {pixDiscountPercent}% OFF no Pix ou até {storeSettings.maxInstallments}x via InfinitePay
+              {storeBanners.announcement.text.trim()
+                ? storeBanners.announcement.text.trim()
+                : `Frete grátis acima de ${formatBRL(
+                    storeSettings.freeShippingThresholdCents
+                  )} · ${pixDiscountPercent}% OFF no Pix ou até ${
+                    storeSettings.maxInstallments
+                  }x via InfinitePay`}
             </p>
             <button
               type="button"
@@ -436,84 +528,214 @@ export default function App() {
         </main>
       ) : (
         <main>
-          {/* Section 1: Editorial Split Hero (Full 1440px Presence, Deep Obsidian) */}
-          <section className="bg-[#0E0E11] text-[#FAF9F7]">
-            <div className="mx-auto grid max-w-[1440px] grid-cols-1 items-stretch lg:grid-cols-12">
-              <div className="flex flex-col justify-center px-6 py-14 sm:px-10 lg:col-span-6 lg:px-14 lg:py-20">
-                <p className="text-xs font-medium tracking-wide text-[#C9A96E]">
-                  K'enzza Hair Professional · kenzza.com.br
-                </p>
-                <h1 className="mt-4 max-w-xl font-display text-4xl font-semibold leading-[1.08] tracking-tight text-white [text-wrap:balance] sm:text-5xl lg:text-[3.5rem]">
-                  Engenharia capilar de salão com compra em segundos.
-                </h1>
-                <p className="mt-5 max-w-lg text-base leading-relaxed text-[#D4D4D8]">
-                  Reconstrução molecular, coloração KColor e nutrição botânica
-                  Ecotherapy. Entre sem senha via WhatsApp ou SMS e finalize com
-                  Pix ou 12x seguros na InfinitePay.
-                </p>
-
-                <div className="mt-8 flex flex-wrap items-center gap-4">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      document
-                        .getElementById('catalogo')
-                        ?.scrollIntoView({ behavior: 'smooth' })
-                    }
-                    className="inline-flex h-12 items-center gap-2 rounded-lg bg-[#FAF9F7] px-6 text-sm font-semibold text-[#111113] transition-colors hover:bg-[#EAE6DE] whitespace-nowrap"
-                  >
-                    Explorar catálogo
-                    <ArrowRight className="h-4 w-4" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setAuthModalOpen(true)}
-                    className="inline-flex h-12 items-center gap-2 rounded-lg border border-white/25 px-5 text-sm font-medium text-white transition-colors hover:border-white/60 whitespace-nowrap"
-                  >
-                    <MessageCircle className="h-4 w-4 text-[#C9A96E]" />
-                    {user ? 'Minha conta verificada' : 'Entrar via WhatsApp / SMS'}
-                  </button>
-                </div>
-
-                {/* Claim-adjacent concise proof strip */}
-                <div className="mt-10 grid grid-cols-3 gap-6 border-t border-white/10 pt-6 text-xs">
-                  <div>
-                    <p className="font-semibold text-white">Login sem senha</p>
-                    <p className="mt-0.5 text-[#A1A1AA]">Código via WhatsApp ou SMS</p>
-                  </div>
-                  <div>
-                    <p className="font-semibold text-white">
-                      Tabela Salão Exclusiva
-                    </p>
-                    <p className="mt-0.5 text-[#A1A1AA]">Conecte seu cadastro para liberar</p>
-                  </div>
-                  <div>
-                    <p className="font-semibold text-white">InfinitePay</p>
-                    <p className="mt-0.5 text-[#A1A1AA]">
-                      Pix {pixDiscountPercent}% OFF ou até {storeSettings.maxInstallments}x
-                    </p>
-                  </div>
-                </div>
-              </div>
-
-              <div className="relative min-h-[320px] bg-[#18181B] lg:col-span-6 lg:min-h-[540px]">
-                {!heroImgError ? (
-                  <img
-                    src={HERO_IMAGE}
-                    alt="Linha profissional K'enzza Hair Professional em frascos preto fosco e dourado escovado"
-                    referrerPolicy="no-referrer"
-                    onError={() => setHeroImgError(true)}
-                    className="h-full w-full object-cover"
-                  />
+          {/* Section 1: Dynamic Admin-Configurable Hero Banner Showcase */}
+          <section className="relative bg-[#0E0E11] text-[#FAF9F7]">
+            {currentBanner.layout === 'full_image' ? (
+              <div className="relative mx-auto min-h-[380px] max-w-[1440px] overflow-hidden bg-[#18181B] lg:min-h-[540px]">
+                {!failedBannerIds[currentBanner.id] ? (
+                  <picture>
+                    {currentBanner.mobileImageUrl && (
+                      <source
+                        media="(max-width: 767px)"
+                        srcSet={currentBanner.mobileImageUrl}
+                      />
+                    )}
+                    <img
+                      src={currentBanner.imageUrl}
+                      alt={currentBanner.title || "Banner K'enzza Hair Professional"}
+                      referrerPolicy="no-referrer"
+                      onError={() =>
+                        setFailedBannerIds((prev) => ({ ...prev, [currentBanner.id]: true }))
+                      }
+                      onClick={
+                        !currentBanner.showTextOverlay
+                          ? () => handleBannerAction(currentBanner)
+                          : undefined
+                      }
+                      className={`h-full min-h-[380px] w-full object-cover lg:min-h-[540px] ${
+                        !currentBanner.showTextOverlay ? 'cursor-pointer' : ''
+                      }`}
+                    />
+                  </picture>
                 ) : (
-                  <div className="flex h-full w-full items-center justify-center bg-gradient-to-br from-[#18181B] to-[#0E0E11] p-8 text-center">
+                  <div className="flex min-h-[380px] w-full items-center justify-center bg-gradient-to-br from-[#18181B] to-[#0E0E11] p-8 text-center lg:min-h-[540px]">
                     <span className="font-display text-3xl text-[#C9A96E]">
-                      K'enzza Hair Professional
+                      {currentBanner.title || "K'enzza Hair Professional"}
                     </span>
                   </div>
                 )}
+
+                {currentBanner.showTextOverlay && (
+                  <div className="absolute inset-0 flex items-center bg-gradient-to-r from-black/80 via-black/45 to-transparent">
+                    <div className="max-w-2xl px-6 py-12 sm:px-12 lg:px-16">
+                      {currentBanner.kicker && (
+                        <p className="text-xs font-medium tracking-wide text-[#C9A96E]">
+                          {currentBanner.kicker}
+                        </p>
+                      )}
+                      {currentBanner.title && (
+                        <h1 className="mt-3 font-display text-4xl font-semibold leading-[1.08] tracking-tight text-white [text-wrap:balance] sm:text-5xl lg:text-[3.5rem]">
+                          {currentBanner.title}
+                        </h1>
+                      )}
+                      {currentBanner.subtitle && (
+                        <p className="mt-4 max-w-lg text-base leading-relaxed text-[#E4E4E7]">
+                          {currentBanner.subtitle}
+                        </p>
+                      )}
+                      {currentBanner.ctaLabel && (
+                        <div className="mt-7">
+                          <button
+                            type="button"
+                            onClick={() => handleBannerAction(currentBanner)}
+                            className="inline-flex h-12 items-center gap-2 rounded-lg bg-[#FAF9F7] px-6 text-sm font-semibold text-[#111113] transition-colors hover:bg-[#EAE6DE] whitespace-nowrap"
+                          >
+                            {currentBanner.ctaLabel}
+                            <ArrowRight className="h-4 w-4" />
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
               </div>
-            </div>
+            ) : (
+              <div className="mx-auto grid max-w-[1440px] grid-cols-1 items-stretch lg:grid-cols-12">
+                <div className="flex flex-col justify-center px-6 py-14 sm:px-10 lg:col-span-6 lg:px-14 lg:py-20">
+                  {currentBanner.kicker && (
+                    <p className="text-xs font-medium tracking-wide text-[#C9A96E]">
+                      {currentBanner.kicker}
+                    </p>
+                  )}
+                  <h1 className="mt-4 max-w-xl font-display text-4xl font-semibold leading-[1.08] tracking-tight text-white [text-wrap:balance] sm:text-5xl lg:text-[3.5rem]">
+                    {currentBanner.title ||
+                      'Engenharia capilar de salão com compra em segundos.'}
+                  </h1>
+                  {currentBanner.subtitle && (
+                    <p className="mt-5 max-w-lg text-base leading-relaxed text-[#D4D4D8]">
+                      {currentBanner.subtitle}
+                    </p>
+                  )}
+
+                  <div className="mt-8 flex flex-wrap items-center gap-4">
+                    <button
+                      type="button"
+                      onClick={() => handleBannerAction(currentBanner)}
+                      className="inline-flex h-12 items-center gap-2 rounded-lg bg-[#FAF9F7] px-6 text-sm font-semibold text-[#111113] transition-colors hover:bg-[#EAE6DE] whitespace-nowrap"
+                    >
+                      {currentBanner.ctaLabel || 'Explorar catálogo'}
+                      <ArrowRight className="h-4 w-4" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setAuthModalOpen(true)}
+                      className="inline-flex h-12 items-center gap-2 rounded-lg border border-white/25 px-5 text-sm font-medium text-white transition-colors hover:border-white/60 whitespace-nowrap"
+                    >
+                      <MessageCircle className="h-4 w-4 text-[#C9A96E]" />
+                      {user ? 'Minha conta verificada' : 'Entrar via WhatsApp / SMS'}
+                    </button>
+                  </div>
+
+                  {/* Claim-adjacent concise proof strip */}
+                  <div className="mt-10 grid grid-cols-3 gap-6 border-t border-white/10 pt-6 text-xs">
+                    <div>
+                      <p className="font-semibold text-white">Login sem senha</p>
+                      <p className="mt-0.5 text-[#A1A1AA]">Código via WhatsApp ou SMS</p>
+                    </div>
+                    <div>
+                      <p className="font-semibold text-white">Tabela Salão Exclusiva</p>
+                      <p className="mt-0.5 text-[#A1A1AA]">
+                        Conecte seu cadastro para liberar
+                      </p>
+                    </div>
+                    <div>
+                      <p className="font-semibold text-white">InfinitePay</p>
+                      <p className="mt-0.5 text-[#A1A1AA]">
+                        Pix {pixDiscountPercent}% OFF ou até {storeSettings.maxInstallments}x
+                      </p>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="relative min-h-[320px] bg-[#18181B] lg:col-span-6 lg:min-h-[540px]">
+                  {!failedBannerIds[currentBanner.id] ? (
+                    <picture>
+                      {currentBanner.mobileImageUrl && (
+                        <source
+                          media="(max-width: 767px)"
+                          srcSet={currentBanner.mobileImageUrl}
+                        />
+                      )}
+                      <img
+                        src={currentBanner.imageUrl}
+                        alt={
+                          currentBanner.title ||
+                          "Linha profissional K'enzza Hair Professional em frascos preto fosco e dourado escovado"
+                        }
+                        referrerPolicy="no-referrer"
+                        onError={() =>
+                          setFailedBannerIds((prev) => ({
+                            ...prev,
+                            [currentBanner.id]: true,
+                          }))
+                        }
+                        className="h-full w-full object-cover"
+                      />
+                    </picture>
+                  ) : (
+                    <div className="flex h-full w-full items-center justify-center bg-gradient-to-br from-[#18181B] to-[#0E0E11] p-8 text-center">
+                      <span className="font-display text-3xl text-[#C9A96E]">
+                        K'enzza Hair Professional
+                      </span>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* Minimal Carousel Navigation when 2+ banners are active */}
+            {activeHeroBanners.length > 1 && (
+              <>
+                <button
+                  type="button"
+                  aria-label="Banner anterior"
+                  onClick={() =>
+                    setActiveSlideIndex(
+                      (prev) =>
+                        (prev - 1 + activeHeroBanners.length) % activeHeroBanners.length
+                    )
+                  }
+                  className="absolute left-3 top-1/2 z-10 flex h-10 w-10 -translate-y-1/2 items-center justify-center rounded-full bg-black/55 text-white transition-colors hover:bg-black/80"
+                >
+                  <ChevronLeft className="h-5 w-5" />
+                </button>
+                <button
+                  type="button"
+                  aria-label="Próximo banner"
+                  onClick={() =>
+                    setActiveSlideIndex((prev) => (prev + 1) % activeHeroBanners.length)
+                  }
+                  className="absolute right-3 top-1/2 z-10 flex h-10 w-10 -translate-y-1/2 items-center justify-center rounded-full bg-black/55 text-white transition-colors hover:bg-black/80"
+                >
+                  <ChevronRight className="h-5 w-5" />
+                </button>
+                <div className="absolute bottom-4 left-1/2 z-10 flex -translate-x-1/2 items-center gap-2">
+                  {activeHeroBanners.map((b, idx) => (
+                    <button
+                      key={b.id}
+                      type="button"
+                      aria-label={`Ir para banner ${idx + 1}`}
+                      onClick={() => setActiveSlideIndex(idx)}
+                      className={`h-1.5 rounded-full transition-all ${
+                        idx === activeSlideIndex % activeHeroBanners.length
+                          ? 'w-7 bg-[#C9A96E]'
+                          : 'w-2 bg-white/40 hover:bg-white/70'
+                      }`}
+                    />
+                  ))}
+                </div>
+              </>
+            )}
           </section>
 
           {/* Section 2: Featured Collection & Conversion Catalog */}
