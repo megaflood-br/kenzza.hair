@@ -621,7 +621,7 @@ export function ExpressCheckout({
                           : 'text-[#52525B] hover:text-[#111113]'
                       }`}
                     >
-                      Salão Pro (-{Math.round(proDiscountRate * 100)}%)
+                      Salão Pro (Tabela Exclusiva)
                     </button>
                   </div>
                 </div>

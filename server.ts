@@ -121,6 +121,8 @@ const STORE_CONFIG_PATH = path.resolve(DATA_DIR, 'store-config.json');
 
 interface StoreSettingsState {
   professionalDiscountRate: number;
+  consumerMarkupPercent: number;
+  salonMarkupPercent: number;
   pixDiscountRate: number;
   freeShippingThresholdCents: number;
   pacPriceCents: number;
@@ -147,6 +149,8 @@ interface IntegrationsConfigState {
 const catalogProducts: Product[] = structuredClone(PRODUCTS);
 const storeSettings: StoreSettingsState = {
   professionalDiscountRate: PROFESSIONAL_DISCOUNT_RATE,
+  consumerMarkupPercent: 100,
+  salonMarkupPercent: 50,
   pixDiscountRate: PIX_DISCOUNT_RATE,
   freeShippingThresholdCents: FREE_SHIPPING_THRESHOLD_CENTS,
   pacPriceCents: 1890,
@@ -186,6 +190,12 @@ function loadPersistedStoreConfig(): void {
       const s = parsed.settings;
       if (typeof s.professionalDiscountRate === 'number' && s.professionalDiscountRate >= 0 && s.professionalDiscountRate <= 0.6) {
         storeSettings.professionalDiscountRate = s.professionalDiscountRate;
+      }
+      if (typeof s.consumerMarkupPercent === 'number' && s.consumerMarkupPercent >= 0 && s.consumerMarkupPercent <= 1000) {
+        storeSettings.consumerMarkupPercent = Math.round(s.consumerMarkupPercent * 100) / 100;
+      }
+      if (typeof s.salonMarkupPercent === 'number' && s.salonMarkupPercent >= 0 && s.salonMarkupPercent <= 1000) {
+        storeSettings.salonMarkupPercent = Math.round(s.salonMarkupPercent * 100) / 100;
       }
       if (typeof s.pixDiscountRate === 'number' && s.pixDiscountRate >= 0 && s.pixDiscountRate <= 0.25) {
         storeSettings.pixDiscountRate = s.pixDiscountRate;
@@ -275,6 +285,28 @@ function savePersistedStoreConfig(): void {
 }
 
 loadPersistedStoreConfig();
+
+// Ensure every catalog variant has an explicit purchase cost & salon price initialized
+function ensureVariantPricingDefaults(): void {
+  const consumerFactor = 1 + storeSettings.consumerMarkupPercent / 100;
+  const salonFactor = 1 + storeSettings.salonMarkupPercent / 100;
+  for (const product of catalogProducts) {
+    for (const variant of product.variants) {
+      if (typeof variant.costPriceCents !== 'number' || variant.costPriceCents < 100) {
+        variant.costPriceCents =
+          typeof variant.distributorPriceCents === 'number' && variant.distributorPriceCents >= 100
+            ? variant.distributorPriceCents
+            : Math.max(100, Math.round(variant.priceCents / Math.max(1, consumerFactor)));
+      }
+      variant.distributorPriceCents = variant.costPriceCents;
+      if (typeof variant.salonPriceCents !== 'number' || variant.salonPriceCents < 100) {
+        variant.salonPriceCents = Math.max(100, Math.round(variant.costPriceCents * salonFactor));
+      }
+    }
+  }
+}
+
+ensureVariantPricingDefaults();
 
 function getActiveInfinitePayHandle(): string {
   const fromAdmin = integrationsConfig.infinitePayHandle.trim().replace(/^\$/, '');
@@ -867,11 +899,54 @@ async function createServer() {
     });
   });
 
-  // Live public catalog + store settings
-  app.get('/api/catalog', (_req, res) => {
+  // Live catalog + store settings (server-side gate: salon prices ONLY for connected salon accounts; cost prices ONLY for admin)
+  app.get('/api/catalog', (req, res) => {
+    const authHeader = req.headers.authorization;
+    const token =
+      authHeader && authHeader.startsWith('Bearer ')
+        ? authHeader.slice('Bearer '.length).trim()
+        : '';
+
+    const isAdminViewer = Boolean(token && verifyAdminSessionToken(token));
+    let isConnectedSalon = false;
+    if (!isAdminViewer && token) {
+      const phone = verifySessionToken(token);
+      if (phone) {
+        const connectedUser = users.get(phone);
+        if (connectedUser && connectedUser.accountType === 'professional') {
+          isConnectedSalon = true;
+        }
+      }
+    }
+
+    const filteredProducts = catalogProducts.map((product) => ({
+      ...product,
+      variants: product.variants.map((variant) => {
+        if (isAdminViewer) {
+          return variant;
+        }
+        const {
+          costPriceCents: _hiddenCost,
+          distributorPriceCents: _hiddenDist,
+          salonPriceCents,
+          ...publicVariant
+        } = variant;
+        if (isConnectedSalon) {
+          return {
+            ...publicVariant,
+            salonPriceCents:
+              salonPriceCents ??
+              Math.round(variant.priceCents * (1 - storeSettings.professionalDiscountRate)),
+          };
+        }
+        return publicVariant;
+      }),
+    }));
+
     res.json({
-      products: catalogProducts,
+      products: filteredProducts,
       settings: storeSettings,
+      salonPricingUnlocked: isAdminViewer || isConnectedSalon,
     });
   });
 
@@ -1156,43 +1231,61 @@ async function createServer() {
     const ean = String(req.body?.ean || '')
       .replace(/[^0-9A-Za-z-]/g, '')
       .slice(0, 20);
-    const distributorPriceRaw =
-      req.body?.distributorPriceCents !== undefined && req.body?.distributorPriceCents !== null
+    const costRaw =
+      req.body?.costPriceCents !== undefined && req.body?.costPriceCents !== null
+        ? Number(req.body.costPriceCents)
+        : req.body?.distributorPriceCents !== undefined && req.body?.distributorPriceCents !== null
         ? Number(req.body.distributorPriceCents)
+        : undefined;
+    const salonRaw =
+      req.body?.salonPriceCents !== undefined && req.body?.salonPriceCents !== null
+        ? Number(req.body.salonPriceCents)
         : undefined;
     const consumerPriceRaw =
       req.body?.priceCents !== undefined && req.body?.priceCents !== null
         ? Number(req.body.priceCents)
         : undefined;
 
-    let distributorPriceCents: number | undefined;
+    let costPriceCents: number | undefined;
     if (
-      distributorPriceRaw !== undefined &&
-      Number.isInteger(distributorPriceRaw) &&
-      distributorPriceRaw >= 100 &&
-      distributorPriceRaw <= 100_000_00
+      costRaw !== undefined &&
+      Number.isInteger(costRaw) &&
+      costRaw >= 100 &&
+      costRaw <= 100_000_00
     ) {
-      distributorPriceCents = distributorPriceRaw;
+      costPriceCents = costRaw;
     }
 
-    let priceCents =
+    const consumerFactor = 1 + storeSettings.consumerMarkupPercent / 100;
+    const salonFactor = 1 + storeSettings.salonMarkupPercent / 100;
+
+    const priceCents =
       consumerPriceRaw !== undefined &&
       Number.isInteger(consumerPriceRaw) &&
       consumerPriceRaw >= 100 &&
       consumerPriceRaw <= 100_000_00
         ? consumerPriceRaw
-        : distributorPriceCents
-        ? Math.round(
-            distributorPriceCents / Math.max(0.4, 1 - storeSettings.professionalDiscountRate)
-          )
+        : costPriceCents
+        ? Math.max(100, Math.round(costPriceCents * consumerFactor))
         : 0;
+
+    const resolvedCostCents =
+      costPriceCents ?? Math.max(100, Math.round(priceCents / Math.max(1, consumerFactor)));
+
+    const salonPriceCents =
+      salonRaw !== undefined &&
+      Number.isInteger(salonRaw) &&
+      salonRaw >= 100 &&
+      salonRaw <= 100_000_00
+        ? salonRaw
+        : Math.max(100, Math.round(resolvedCostCents * salonFactor));
 
     if (name.length < 2) {
       res.status(400).json({ error: 'Informe o nome do produto.' });
       return;
     }
     if (!Number.isInteger(priceCents) || priceCents < 100 || priceCents > 100_000_00) {
-      res.status(400).json({ error: 'Informe um preço válido (Distribuidor ou Consumidor).' });
+      res.status(400).json({ error: 'Informe um preço válido (Compra ou Consumidor).' });
       return;
     }
 
@@ -1238,7 +1331,7 @@ async function createServer() {
       ...(detailedDescription ? { detailedDescription } : {}),
       highlights: [
         "Qualidade profissional K'enzza Hair Professional",
-        'Disponível para consumidor final e tabela Salão / Distribuidor',
+        'Disponível para consumidor final e tabela exclusiva Salão Pro',
       ],
       usage: "Aplicar conforme recomendação técnica profissional K'enzza.",
       image,
@@ -1253,7 +1346,9 @@ async function createServer() {
           label: variantLabel,
           detail: "Apresentação oficial K'enzza",
           priceCents,
-          ...(distributorPriceCents ? { distributorPriceCents } : {}),
+          costPriceCents: resolvedCostCents,
+          distributorPriceCents: resolvedCostCents,
+          salonPriceCents,
           sku,
           ...(ean ? { ean } : {}),
           stockQuantity,
@@ -1265,6 +1360,55 @@ async function createServer() {
     catalogProducts.unshift(newProduct);
     savePersistedStoreConfig();
     res.status(201).json({ product: newProduct });
+  });
+
+  // Bulk automatic repricing by percentage markup over purchase/cost price
+  app.post('/api/admin/catalog/bulk-reprice', requireAdmin, (req, res) => {
+    const consumerPct = Number(req.body?.consumerMarkupPercent);
+    const salonPct = Number(req.body?.salonMarkupPercent);
+    const rawCategory = String(req.body?.category || 'all');
+
+    if (!Number.isFinite(consumerPct) || consumerPct < 0 || consumerPct > 1000) {
+      res.status(400).json({ error: 'A margem Consumidor deve estar entre 0% e 1000%.' });
+      return;
+    }
+    if (!Number.isFinite(salonPct) || salonPct < 0 || salonPct > 1000) {
+      res.status(400).json({ error: 'A margem Salão deve estar entre 0% e 1000%.' });
+      return;
+    }
+
+    storeSettings.consumerMarkupPercent = Math.round(consumerPct * 100) / 100;
+    storeSettings.salonMarkupPercent = Math.round(salonPct * 100) / 100;
+
+    const consumerFactor = 1 + storeSettings.consumerMarkupPercent / 100;
+    const salonFactor = 1 + storeSettings.salonMarkupPercent / 100;
+    let updatedCount = 0;
+
+    for (const product of catalogProducts) {
+      if (rawCategory !== 'all' && product.category !== rawCategory) continue;
+      for (const variant of product.variants) {
+        const baseCost =
+          typeof variant.costPriceCents === 'number' && variant.costPriceCents >= 100
+            ? variant.costPriceCents
+            : typeof variant.distributorPriceCents === 'number' &&
+              variant.distributorPriceCents >= 100
+            ? variant.distributorPriceCents
+            : Math.max(100, Math.round(variant.priceCents / 2));
+
+        variant.costPriceCents = baseCost;
+        variant.distributorPriceCents = baseCost;
+        variant.priceCents = Math.max(100, Math.round(baseCost * consumerFactor));
+        variant.salonPriceCents = Math.max(100, Math.round(baseCost * salonFactor));
+        updatedCount += 1;
+      }
+    }
+
+    savePersistedStoreConfig();
+    res.json({
+      updatedCount,
+      settings: storeSettings,
+      products: catalogProducts,
+    });
   });
 
   app.put('/api/admin/catalog/:productId', requireAdmin, (req, res) => {
@@ -1294,9 +1438,15 @@ async function createServer() {
     const targetVariant =
       product.variants.find((v) => v.id === variantId) || product.variants[0];
 
-    const distributorPriceRaw =
-      req.body?.distributorPriceCents !== undefined && req.body?.distributorPriceCents !== null
+    const costRaw =
+      req.body?.costPriceCents !== undefined && req.body?.costPriceCents !== null
+        ? Number(req.body.costPriceCents)
+        : req.body?.distributorPriceCents !== undefined && req.body?.distributorPriceCents !== null
         ? Number(req.body.distributorPriceCents)
+        : undefined;
+    const salonRaw =
+      req.body?.salonPriceCents !== undefined && req.body?.salonPriceCents !== null
+        ? Number(req.body.salonPriceCents)
         : undefined;
     const consumerPriceRaw =
       req.body?.priceCents !== undefined && req.body?.priceCents !== null
@@ -1313,13 +1463,19 @@ async function createServer() {
       return;
     }
     if (
-      distributorPriceRaw !== undefined &&
-      distributorPriceRaw !== 0 &&
-      (!Number.isInteger(distributorPriceRaw) ||
-        distributorPriceRaw < 100 ||
-        distributorPriceRaw > 100_000_00)
+      costRaw !== undefined &&
+      costRaw !== 0 &&
+      (!Number.isInteger(costRaw) || costRaw < 100 || costRaw > 100_000_00)
     ) {
-      res.status(400).json({ error: 'Preço distribuidor inválido.' });
+      res.status(400).json({ error: 'Preço de compra / distribuidor inválido.' });
+      return;
+    }
+    if (
+      salonRaw !== undefined &&
+      salonRaw !== 0 &&
+      (!Number.isInteger(salonRaw) || salonRaw < 100 || salonRaw > 100_000_00)
+    ) {
+      res.status(400).json({ error: 'Preço salão inválido.' });
       return;
     }
 
@@ -1350,6 +1506,9 @@ async function createServer() {
     product.lengthCm = parseOptionalDimension(req.body?.lengthCm, 300);
 
     if (targetVariant) {
+      const consumerFactor = 1 + storeSettings.consumerMarkupPercent / 100;
+      const salonFactor = 1 + storeSettings.salonMarkupPercent / 100;
+
       if (typeof req.body?.sku === 'string' && req.body.sku.trim()) {
         targetVariant.sku = req.body.sku.trim().toUpperCase().slice(0, 32);
       }
@@ -1360,15 +1519,24 @@ async function createServer() {
       if (typeof req.body?.variantLabel === 'string' && req.body.variantLabel.trim()) {
         targetVariant.label = req.body.variantLabel.trim().slice(0, 60);
       }
-      if (distributorPriceRaw !== undefined) {
-        targetVariant.distributorPriceCents =
-          distributorPriceRaw >= 100 ? distributorPriceRaw : undefined;
+      if (costRaw !== undefined && costRaw >= 100) {
+        targetVariant.costPriceCents = costRaw;
+        targetVariant.distributorPriceCents = costRaw;
       }
       if (consumerPriceRaw !== undefined) {
         targetVariant.priceCents = consumerPriceRaw;
-      } else if (distributorPriceRaw && distributorPriceRaw >= 100 && !targetVariant.priceCents) {
-        targetVariant.priceCents = Math.round(
-          distributorPriceRaw / Math.max(0.4, 1 - storeSettings.professionalDiscountRate)
+      } else if (targetVariant.costPriceCents) {
+        targetVariant.priceCents = Math.max(
+          100,
+          Math.round(targetVariant.costPriceCents * consumerFactor)
+        );
+      }
+      if (salonRaw !== undefined && salonRaw >= 100) {
+        targetVariant.salonPriceCents = salonRaw;
+      } else if (targetVariant.costPriceCents) {
+        targetVariant.salonPriceCents = Math.max(
+          100,
+          Math.round(targetVariant.costPriceCents * salonFactor)
         );
       }
       if (req.body?.stockQuantity !== undefined && req.body?.stockQuantity !== '') {
@@ -1959,6 +2127,9 @@ async function createServer() {
       users.set(challenge.phone, user);
     } else {
       user.lastLoginAt = nowIso;
+      if (requestedProfile === 'professional') {
+        user.accountType = 'professional';
+      }
     }
 
     const token = signSessionToken(user.phone);
@@ -2107,7 +2278,9 @@ async function createServer() {
       .replace(/\D/g, '')
       .slice(0, 14);
     const accountType: AccountProfileType =
-      req.body?.accountType === 'professional' ? 'professional' : 'consumer';
+      user.accountType === 'professional' && req.body?.accountType === 'professional'
+        ? 'professional'
+        : 'consumer';
     const paymentMethod: 'pix' | 'credit_card' =
       req.body?.paymentMethod === 'credit_card' ? 'credit_card' : 'pix';
     if (paymentMethod === 'pix' && !storeSettings.enablePix) {

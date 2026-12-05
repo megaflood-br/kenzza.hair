@@ -131,7 +131,7 @@ export function ProductDetailModal({
                   ) : null}
                   {accountProfile === 'professional' && (
                     <span className="text-xs font-semibold text-[#8C6D32]">
-                      Tabela Salão Pro (-{Math.round(proDiscountRate * 100)}%)
+                      Tabela Salão Pro
                     </span>
                   )}
                 </div>

@@ -292,7 +292,7 @@ export function OtpAuthPanel({
             >
               <span className="block text-xs font-semibold">Salão Profissional</span>
               <span className="mt-0.5 block text-[11px] text-[#8C6D32]">
-                Tabela -25% · CNPJ
+                Tabela Exclusiva · CNPJ / Salão
               </span>
             </button>
           </div>

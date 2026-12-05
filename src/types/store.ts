@@ -85,6 +85,8 @@ export interface OrderRecord {
 
 export interface StoreSettings {
   professionalDiscountRate: number;
+  consumerMarkupPercent: number;
+  salonMarkupPercent: number;
   pixDiscountRate: number;
   freeShippingThresholdCents: number;
   pacPriceCents: number;

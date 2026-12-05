@@ -11,6 +11,7 @@ import {
   MessageCircle,
   Package,
   Pencil,
+  Percent,
   Plus,
   QrCode,
   RefreshCw,
@@ -77,6 +78,8 @@ export function AdminPanel({ onBackToStore, onCatalogMutated }: AdminPanelProps)
   const [metrics, setMetrics] = useState<OverviewMetrics | null>(null);
   const [settings, setSettings] = useState<StoreSettings>({
     professionalDiscountRate: 0.25,
+    consumerMarkupPercent: 100,
+    salonMarkupPercent: 50,
     pixDiscountRate: 0.05,
     freeShippingThresholdCents: 29900,
     pacPriceCents: 1890,
@@ -120,6 +123,11 @@ export function AdminPanel({ onBackToStore, onCatalogMutated }: AdminPanelProps)
   const [pacInput, setPacInput] = useState('18.90');
   const [sedexInput, setSedexInput] = useState('31.90');
   const [maxInstallmentsInput, setMaxInstallmentsInput] = useState('12');
+
+  // Bulk percentage reprice over purchase cost
+  const [bulkConsumerPct, setBulkConsumerPct] = useState('100');
+  const [bulkSalonPct, setBulkSalonPct] = useState('50');
+  const [bulkCategory, setBulkCategory] = useState<string>('all');
 
   // Evolution live test phone & QR code pairing state
   const [testEvoPhone, setTestEvoPhone] = useState('');
@@ -179,7 +187,7 @@ export function AdminPanel({ onBackToStore, onCatalogMutated }: AdminPanelProps)
         fetch('/api/admin/overview', { headers }),
         fetch('/api/admin/orders', { headers }),
         fetch('/api/admin/customers', { headers }),
-        fetch('/api/catalog'),
+        fetch('/api/catalog', { headers }),
       ]);
 
       if (overviewResp.status === 401) {
@@ -202,6 +210,8 @@ export function AdminPanel({ onBackToStore, onCatalogMutated }: AdminPanelProps)
         setPacInput(((ov.settings.pacPriceCents ?? 1890) / 100).toFixed(2));
         setSedexInput(((ov.settings.sedexPriceCents ?? 3190) / 100).toFixed(2));
         setMaxInstallmentsInput(String(ov.settings.maxInstallments ?? 12));
+        setBulkConsumerPct(String(ov.settings.consumerMarkupPercent ?? 100));
+        setBulkSalonPct(String(ov.settings.salonMarkupPercent ?? 50));
       }
       if (ordersResp.ok) {
         const od = await ordersResp.json();
@@ -379,6 +389,48 @@ export function AdminPanel({ onBackToStore, onCatalogMutated }: AdminPanelProps)
         onCatalogMutated();
         await loadAllAdminData(adminToken);
       }
+    } finally {
+      setSavingKey(null);
+    }
+  }
+
+  async function handleBulkReprice(e: FormEvent) {
+    e.preventDefault();
+    if (!adminToken) return;
+    const consPct = Number(bulkConsumerPct.replace(',', '.'));
+    const salPct = Number(bulkSalonPct.replace(',', '.'));
+    if (!Number.isFinite(consPct) || consPct < 0 || !Number.isFinite(salPct) || salPct < 0) {
+      flashError('Informe porcentagens válidas (0% a 1000%).');
+      return;
+    }
+
+    setSavingKey('bulk-reprice');
+    try {
+      const resp = await fetch('/api/admin/catalog/bulk-reprice', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify({
+          consumerMarkupPercent: consPct,
+          salonMarkupPercent: salPct,
+          category: bulkCategory,
+        }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) {
+        flashError(data.error || 'Erro ao aplicar reajuste em massa.');
+        return;
+      }
+      if (data.settings) setSettings(data.settings);
+      flash(
+        `${data.updatedCount} preço(s) recalculados automaticamente sobre o Preço de Compra (Salão +${salPct}% · Consumidor +${consPct}%).`
+      );
+      onCatalogMutated();
+      await loadAllAdminData(adminToken);
+    } catch {
+      flashError('Falha ao recalcular preços em massa.');
     } finally {
       setSavingKey(null);
     }
@@ -1239,14 +1291,123 @@ export function AdminPanel({ onBackToStore, onCatalogMutated }: AdminPanelProps)
                 </button>
               </div>
 
+              {/* Bulk Automatic Percentage Repricing Card */}
+              <form
+                onSubmit={handleBulkReprice}
+                className="rounded-xl border border-[#D8C7A4] bg-[#FBF8F1] p-5"
+              >
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <div className="flex items-center gap-2 text-sm font-semibold text-[#111113]">
+                      <Percent className="h-4 w-4 text-[#8C6D32]" />
+                      <span>Ajuste Automático de Preços em Massa (sobre Preço de Compra)</span>
+                    </div>
+                    <p className="mt-1 text-xs text-[#52525B]">
+                      Altere a porcentagem de margem sobre o <strong>Preço de Compra (Base)</strong> para recalcular automaticamente todos os preços da loja e da tabela Salão (visível apenas para cadastros conectados).
+                    </p>
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={savingKey === 'bulk-reprice'}
+                    className="inline-flex h-10 items-center gap-2 rounded-lg bg-[#111113] px-5 text-xs font-semibold text-[#C9A96E] transition-colors hover:bg-[#27272A] disabled:opacity-50 whitespace-nowrap"
+                  >
+                    {savingKey === 'bulk-reprice' ? 'Recalculando...' : 'Aplicar % em massa'}
+                  </button>
+                </div>
+
+                <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-3">
+                  <div>
+                    <label
+                      htmlFor="bulk-salon-pct"
+                      className="block text-[11px] font-semibold uppercase tracking-wider text-[#52525B]"
+                    >
+                      Margem Salão sobre Compra (%)
+                    </label>
+                    <input
+                      id="bulk-salon-pct"
+                      type="number"
+                      min={0}
+                      max={1000}
+                      step="0.5"
+                      value={bulkSalonPct}
+                      onChange={(e) => setBulkSalonPct(e.target.value)}
+                      className="mt-1.5 h-10 w-full rounded-lg border border-[#D9D5CD] bg-white px-3 font-mono text-sm font-semibold text-[#15803D] tabular-nums focus:border-[#111113] focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="bulk-cons-pct"
+                      className="block text-[11px] font-semibold uppercase tracking-wider text-[#52525B]"
+                    >
+                      Margem Consumidor sobre Compra (%)
+                    </label>
+                    <input
+                      id="bulk-cons-pct"
+                      type="number"
+                      min={0}
+                      max={1000}
+                      step="0.5"
+                      value={bulkConsumerPct}
+                      onChange={(e) => setBulkConsumerPct(e.target.value)}
+                      className="mt-1.5 h-10 w-full rounded-lg border border-[#D9D5CD] bg-white px-3 font-mono text-sm font-semibold text-[#111113] tabular-nums focus:border-[#111113] focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="bulk-cat"
+                      className="block text-[11px] font-semibold uppercase tracking-wider text-[#52525B]"
+                    >
+                      Aplicar em
+                    </label>
+                    <select
+                      id="bulk-cat"
+                      value={bulkCategory}
+                      onChange={(e) => setBulkCategory(e.target.value)}
+                      className="mt-1.5 h-10 w-full rounded-lg border border-[#D9D5CD] bg-white px-3 text-xs font-medium text-[#111113] focus:border-[#111113] focus:outline-none"
+                    >
+                      <option value="all">Todos os produtos do catálogo</option>
+                      <option value="home_care">Apenas Home Care</option>
+                      <option value="tratamentos">Apenas Tratamentos</option>
+                      <option value="ecotherapy">Apenas Ecotherapy</option>
+                      <option value="coloracao">Apenas Coloração KColor</option>
+                      <option value="finalizadores">Apenas Finalizadores</option>
+                    </select>
+                  </div>
+                </div>
+
+                {/* Live math preview */}
+                <p className="mt-3 text-[11px] text-[#7A5C24] tabular-nums">
+                  Exemplo em tempo real: Preço de compra <strong>R$ 16,95</strong> → Salão conectado{' '}
+                  <strong>
+                    {formatBRL(
+                      Math.round(1695 * (1 + (Number(bulkSalonPct.replace(',', '.')) || 0) / 100))
+                    )}
+                  </strong>{' '}
+                  (+{bulkSalonPct || 0}%) · Consumidor final{' '}
+                  <strong>
+                    {formatBRL(
+                      Math.round(
+                        1695 * (1 + (Number(bulkConsumerPct.replace(',', '.')) || 0) / 100)
+                      )
+                    )}
+                  </strong>{' '}
+                  (+{bulkConsumerPct || 0}%)
+                </p>
+              </form>
+
               <div className="overflow-x-auto rounded-xl border border-[#E6E3DD] bg-white">
                 <table className="w-full border-collapse text-left text-xs">
                   <thead>
                     <tr className="border-b border-[#E6E3DD] bg-[#FAF9F7] text-[#52525B]">
                       <th className="px-4 py-3 font-semibold">Produto / Categoria</th>
                       <th className="px-4 py-3 font-semibold">SKU / EAN</th>
-                      <th className="px-4 py-3 font-semibold">Consumidor (R$)</th>
-                      <th className="px-4 py-3 text-right font-semibold">Distribuidor</th>
+                      <th className="px-4 py-3 text-right font-semibold">Compra (Base)</th>
+                      <th className="px-4 py-3 text-right font-semibold">
+                        Salão (+{settings.salonMarkupPercent ?? 50}%)
+                      </th>
+                      <th className="px-4 py-3 font-semibold">
+                        Consumidor (+{settings.consumerMarkupPercent ?? 100}%)
+                      </th>
                       <th className="px-4 py-3 font-semibold">Estoque</th>
                       <th className="px-4 py-3 text-right font-semibold">Ações</th>
                     </tr>
@@ -1255,7 +1416,9 @@ export function AdminPanel({ onBackToStore, onCatalogMutated }: AdminPanelProps)
                     {products.flatMap((product) =>
                       product.variants.map((variant) => {
                         const key = `${product.id}:${variant.id}`;
-                        const proPreviewCents = resolveVariantPriceCents(
+                        const costCents =
+                          variant.costPriceCents ?? variant.distributorPriceCents ?? 0;
+                        const salonPreviewCents = resolveVariantPriceCents(
                           variant,
                           'professional',
                           settings.professionalDiscountRate
@@ -1283,6 +1446,12 @@ export function AdminPanel({ onBackToStore, onCatalogMutated }: AdminPanelProps)
                                 <p className="text-[10px] text-[#A1A1AA]">EAN {variant.ean}</p>
                               )}
                             </td>
+                            <td className="px-4 py-3 text-right font-mono font-medium text-[#8C6D32] tabular-nums">
+                              {costCents > 0 ? formatBRL(costCents) : '—'}
+                            </td>
+                            <td className="px-4 py-3 text-right font-mono font-semibold text-[#15803D] tabular-nums">
+                              {formatBRL(salonPreviewCents)}
+                            </td>
                             <td className="px-4 py-3">
                               <input
                                 type="text"
@@ -1293,9 +1462,6 @@ export function AdminPanel({ onBackToStore, onCatalogMutated }: AdminPanelProps)
                                 }
                                 className="h-8 w-24 rounded-md border border-[#D9D5CD] px-2 font-mono text-xs tabular-nums focus:border-[#111113] focus:outline-none"
                               />
-                            </td>
-                            <td className="px-4 py-3 text-right font-mono font-semibold text-[#8C6D32] tabular-nums">
-                              {formatBRL(proPreviewCents)}
                             </td>
                             <td className="px-4 py-3">
                               <button
@@ -1371,6 +1537,8 @@ export function AdminPanel({ onBackToStore, onCatalogMutated }: AdminPanelProps)
                   product={productEditorState.product}
                   variant={productEditorState.variant}
                   professionalDiscountRate={settings.professionalDiscountRate}
+                  consumerMarkupPercent={settings.consumerMarkupPercent ?? 100}
+                  salonMarkupPercent={settings.salonMarkupPercent ?? 50}
                   onClose={() =>
                     setProductEditorState({ open: false, product: null, variant: null })
                   }

@@ -90,7 +90,7 @@ export function CartDrawer({
             <p className="text-xs text-[#71717A] tabular-nums">
               {resolved.reduce((acc, i) => acc + i.quantity, 0)} item(ns) ·{' '}
               {accountProfile === 'professional'
-                ? 'Tabela Salão Profissional (-25%)'
+                ? 'Tabela Salão Profissional'
                 : 'Consumidor Final'}
             </p>
           </div>

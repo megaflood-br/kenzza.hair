@@ -19,6 +19,8 @@ interface AdminProductEditorModalProps {
   product: Product | null; // null = creating new product
   variant?: ProductVariant | null;
   professionalDiscountRate: number;
+  consumerMarkupPercent: number;
+  salonMarkupPercent: number;
   onClose: () => void;
   onSaved: (message: string) => void;
   onDeleted?: (productId: string) => void;
@@ -94,7 +96,8 @@ export function AdminProductEditorModal({
   adminToken,
   product,
   variant,
-  professionalDiscountRate,
+  consumerMarkupPercent,
+  salonMarkupPercent,
   onClose,
   onSaved,
   onDeleted,
@@ -102,10 +105,17 @@ export function AdminProductEditorModal({
   const targetVariant = variant || product?.variants[0] || null;
   const isEditing = Boolean(product);
 
-  const initialDistributorCents =
+  const initialCostCents =
+    targetVariant?.costPriceCents ??
     targetVariant?.distributorPriceCents ??
     (targetVariant
-      ? Math.round(targetVariant.priceCents * (1 - professionalDiscountRate))
+      ? Math.max(100, Math.round(targetVariant.priceCents / (1 + consumerMarkupPercent / 100)))
+      : undefined);
+
+  const initialSalonCents =
+    targetVariant?.salonPriceCents ??
+    (initialCostCents
+      ? Math.max(100, Math.round(initialCostCents * (1 + salonMarkupPercent / 100)))
       : undefined);
 
   const [name, setName] = useState(product?.name || '');
@@ -114,10 +124,23 @@ export function AdminProductEditorModal({
   const [variantLabel, setVariantLabel] = useState(targetVariant?.label || '300 ml');
   const [ean, setEan] = useState(targetVariant?.ean || '');
   const [sku, setSku] = useState(targetVariant?.sku || '');
-  const [distributorPrice, setDistributorPrice] = useState(
-    centsToBrInput(initialDistributorCents)
-  );
+  const [costPrice, setCostPrice] = useState(centsToBrInput(initialCostCents));
+  const [salonPrice, setSalonPrice] = useState(centsToBrInput(initialSalonCents));
   const [consumerPrice, setConsumerPrice] = useState(centsToBrInput(targetVariant?.priceCents));
+
+  function handleCostPriceChange(nextRaw: string) {
+    setCostPrice(nextRaw);
+    const parsedCost = parseBrInputToCents(nextRaw);
+    if (parsedCost && parsedCost >= 100) {
+      const calcSalon = Math.max(100, Math.round(parsedCost * (1 + salonMarkupPercent / 100)));
+      const calcConsumer = Math.max(
+        100,
+        Math.round(parsedCost * (1 + consumerMarkupPercent / 100))
+      );
+      setSalonPrice(centsToBrInput(calcSalon));
+      setConsumerPrice(centsToBrInput(calcConsumer));
+    }
+  }
   const [stockQuantity, setStockQuantity] = useState(
     targetVariant?.stockQuantity !== undefined
       ? String(targetVariant.stockQuantity)
@@ -222,15 +245,16 @@ export function AdminProductEditorModal({
     e.preventDefault();
     setError(null);
 
-    const distCents = parseBrInputToCents(distributorPrice);
+    const costCents = parseBrInputToCents(costPrice);
+    const salonCents = parseBrInputToCents(salonPrice);
     const consCents = parseBrInputToCents(consumerPrice);
 
     if (!name.trim()) {
       setError('Informe o nome do produto.');
       return;
     }
-    if (!distCents && !consCents) {
-      setError('Informe o Preço Distribuidor (Base) ou o Preço Consumidor.');
+    if (!costCents && !consCents) {
+      setError('Informe o Preço de Compra (Base) ou o Preço Consumidor.');
       return;
     }
 
@@ -246,11 +270,17 @@ export function AdminProductEditorModal({
       variantLabel: variantLabel.trim() || 'Unidade',
       ean: ean.trim(),
       sku: sku.trim(),
-      distributorPriceCents: distCents,
+      costPriceCents: costCents,
+      distributorPriceCents: costCents,
+      salonPriceCents:
+        salonCents ??
+        (costCents
+          ? Math.max(100, Math.round(costCents * (1 + salonMarkupPercent / 100)))
+          : undefined),
       priceCents:
         consCents ??
-        (distCents
-          ? Math.round(distCents / Math.max(0.4, 1 - professionalDiscountRate))
+        (costCents
+          ? Math.max(100, Math.round(costCents * (1 + consumerMarkupPercent / 100)))
           : undefined),
       stockQuantity: Number.parseInt(stockQuantity || '0', 10),
       image: image.trim() || undefined,
@@ -447,15 +477,15 @@ export function AdminProductEditorModal({
                     htmlFor="pe-dist-price"
                     className="block text-[11px] font-semibold uppercase tracking-wider text-[#71717A]"
                   >
-                    Preço Distribuidor (Base) R$
+                    Preço de Compra / Distribuidor (Base) R$
                   </label>
                   <input
                     id="pe-dist-price"
                     type="text"
                     inputMode="decimal"
                     placeholder="16,95"
-                    value={distributorPrice}
-                    onChange={(e) => setDistributorPrice(e.target.value)}
+                    value={costPrice}
+                    onChange={(e) => handleCostPriceChange(e.target.value)}
                     className="mt-1.5 h-11 w-full rounded-xl border border-[#E6E3DD] bg-white px-4 font-mono text-sm font-semibold text-[#8C6D32] tabular-nums focus:border-[#111113] focus:outline-none"
                   />
                 </div>
@@ -481,55 +511,74 @@ export function AdminProductEditorModal({
 
                 <div>
                   <label
+                    htmlFor="pe-salon-price"
+                    className="block text-[11px] font-semibold uppercase tracking-wider text-[#71717A]"
+                  >
+                    Preço Salão (+{salonMarkupPercent}% auto) R$
+                  </label>
+                  <input
+                    id="pe-salon-price"
+                    type="text"
+                    inputMode="decimal"
+                    placeholder="Calculado pelo %"
+                    value={salonPrice}
+                    onChange={(e) => setSalonPrice(e.target.value)}
+                    className="mt-1.5 h-11 w-full rounded-xl border border-[#E6E3DD] bg-white px-4 font-mono text-sm font-semibold text-[#15803D] tabular-nums focus:border-[#111113] focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label
                     htmlFor="pe-cons-price"
                     className="block text-[11px] font-semibold uppercase tracking-wider text-[#71717A]"
                   >
-                    Preço Consumidor (Loja) R$
+                    Preço Consumidor (+{consumerMarkupPercent}% auto) R$
                   </label>
                   <input
                     id="pe-cons-price"
                     type="text"
                     inputMode="decimal"
-                    placeholder="Opcional (calcula automático se vazio)"
+                    placeholder="Calculado pelo %"
                     value={consumerPrice}
                     onChange={(e) => setConsumerPrice(e.target.value)}
                     className="mt-1.5 h-11 w-full rounded-xl border border-[#E6E3DD] bg-white px-4 font-mono text-sm text-[#111113] tabular-nums focus:border-[#111113] focus:outline-none"
                   />
                 </div>
 
-                <div>
-                  <label
-                    htmlFor="pe-variant"
-                    className="block text-[11px] font-semibold uppercase tracking-wider text-[#71717A]"
-                  >
-                    Apresentação / Volume
-                  </label>
-                  <input
-                    id="pe-variant"
-                    type="text"
-                    placeholder="Ex: 300 ml · Home Care"
-                    value={variantLabel}
-                    onChange={(e) => setVariantLabel(e.target.value)}
-                    className="mt-1.5 h-11 w-full rounded-xl border border-[#E6E3DD] bg-white px-4 text-sm text-[#111113] focus:border-[#111113] focus:outline-none"
-                  />
+                <div className="sm:col-span-2 grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  <div>
+                    <label
+                      htmlFor="pe-variant"
+                      className="block text-[11px] font-semibold uppercase tracking-wider text-[#71717A]"
+                    >
+                      Apresentação / Volume
+                    </label>
+                    <input
+                      id="pe-variant"
+                      type="text"
+                      placeholder="Ex: 300 ml · Home Care"
+                      value={variantLabel}
+                      onChange={(e) => setVariantLabel(e.target.value)}
+                      className="mt-1.5 h-10 w-full rounded-xl border border-[#E6E3DD] bg-white px-4 text-xs text-[#111113] focus:border-[#111113] focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="pe-line"
+                      className="block text-[11px] font-semibold uppercase tracking-wider text-[#71717A]"
+                    >
+                      Linha / Coleção
+                    </label>
+                    <input
+                      id="pe-line"
+                      type="text"
+                      placeholder="Ex: Ecotherapy Active Prolong"
+                      value={line}
+                      onChange={(e) => setLine(e.target.value)}
+                      className="mt-1.5 h-10 w-full rounded-xl border border-[#E6E3DD] bg-white px-4 text-xs text-[#111113] focus:border-[#111113] focus:outline-none"
+                    />
+                  </div>
                 </div>
-              </div>
-
-              <div>
-                <label
-                  htmlFor="pe-line"
-                  className="block text-[11px] font-semibold uppercase tracking-wider text-[#71717A]"
-                >
-                  Linha / Coleção
-                </label>
-                <input
-                  id="pe-line"
-                  type="text"
-                  placeholder="Ex: Ecotherapy Active Prolong"
-                  value={line}
-                  onChange={(e) => setLine(e.target.value)}
-                  className="mt-1.5 h-10 w-full rounded-xl border border-[#E6E3DD] bg-white px-4 text-xs text-[#111113] focus:border-[#111113] focus:outline-none"
-                />
               </div>
             </div>
 

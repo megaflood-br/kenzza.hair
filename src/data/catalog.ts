@@ -12,6 +12,8 @@ export interface ProductVariant {
   label: string;
   detail: string;
   priceCents: number;
+  costPriceCents?: number;
+  salonPriceCents?: number;
   distributorPriceCents?: number;
   compareAtCents?: number;
   sku: string;
@@ -44,11 +46,17 @@ export interface Product {
 }
 
 export function resolveVariantPriceCents(
-  variant: Pick<ProductVariant, 'priceCents' | 'distributorPriceCents'>,
+  variant: Pick<
+    ProductVariant,
+    'priceCents' | 'salonPriceCents' | 'distributorPriceCents' | 'costPriceCents'
+  >,
   profile: AccountProfileType,
   professionalDiscountRate = PROFESSIONAL_DISCOUNT_RATE
 ): number {
   if (profile === 'professional') {
+    if (typeof variant.salonPriceCents === 'number' && variant.salonPriceCents >= 100) {
+      return variant.salonPriceCents;
+    }
     if (
       typeof variant.distributorPriceCents === 'number' &&
       variant.distributorPriceCents >= 100

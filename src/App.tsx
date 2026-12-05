@@ -3,6 +3,7 @@ import {
   ArrowRight,
   Check,
   CreditCard,
+  Lock,
   MessageCircle,
   Search,
   ShieldCheck,
@@ -48,6 +49,8 @@ export default function App() {
   const [catalogProducts, setCatalogProducts] = useState<Product[]>(PRODUCTS);
   const [storeSettings, setStoreSettings] = useState<StoreSettings>({
     professionalDiscountRate: PROFESSIONAL_DISCOUNT_RATE,
+    consumerMarkupPercent: 100,
+    salonMarkupPercent: 50,
     pixDiscountRate: PIX_DISCOUNT_RATE,
     freeShippingThresholdCents: FREE_SHIPPING_THRESHOLD_CENTS,
     pacPriceCents: 1890,
@@ -68,6 +71,8 @@ export default function App() {
   const [authToken, setAuthToken] = useState<string | null>(null);
   const [user, setUser] = useState<UserProfile | null>(null);
   const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [authDefaultProfile, setAuthDefaultProfile] =
+    useState<AccountProfileType>('consumer');
 
   // Shopping bag, PDP modal, orders drawer
   const [cart, setCart] = useState<CartItem[]>([
@@ -81,9 +86,18 @@ export default function App() {
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [heroImgError, setHeroImgError] = useState(false);
 
-  const fetchLiveCatalog = useCallback(async () => {
+  // Salon pricing is strictly locked unless customer account is connected
+  const isSalonConnected = Boolean(user && authToken && user.accountType === 'professional');
+  const effectiveProfile: AccountProfileType =
+    isSalonConnected && accountProfile === 'professional' ? 'professional' : 'consumer';
+
+  const fetchLiveCatalog = useCallback(async (tokenOverride?: string | null) => {
     try {
-      const resp = await fetch('/api/catalog');
+      const tokenToUse = tokenOverride !== undefined ? tokenOverride : authToken;
+      const resp = await fetch(
+        '/api/catalog',
+        tokenToUse ? { headers: { Authorization: `Bearer ${tokenToUse}` } } : undefined
+      );
       if (resp.ok) {
         const data = await resp.json();
         if (Array.isArray(data.products)) setCatalogProducts(data.products);
@@ -92,7 +106,7 @@ export default function App() {
     } catch {
       // Keep initial fallback catalog
     }
-  }, []);
+  }, [authToken]);
 
   useEffect(() => {
     void fetchLiveCatalog();
@@ -169,16 +183,61 @@ export default function App() {
     setUser(nextUser);
     setAccountProfile(nextUser.accountType);
     setAuthModalOpen(false);
-    showToast(`Acesso confirmado em +55 ${nextUser.formattedPhone}`);
+    showToast(
+      nextUser.accountType === 'professional'
+        ? `Cadastro Salão conectado em +55 ${nextUser.formattedPhone} · Preços exclusivos liberados.`
+        : `Acesso confirmado em +55 ${nextUser.formattedPhone}`
+    );
+    void fetchLiveCatalog(token);
     void loadUserOrders(token);
+  }
+
+  async function handleSelectPricingProfile(nextProfile: AccountProfileType) {
+    if (nextProfile === 'consumer') {
+      setAccountProfile('consumer');
+      return;
+    }
+
+    // Must be connected to view or activate Salon prices
+    if (!user || !authToken) {
+      setAuthDefaultProfile('professional');
+      setAuthModalOpen(true);
+      showToast('Conecte seu cadastro via WhatsApp ou SMS para liberar os preços de Salão.');
+      return;
+    }
+
+    if (user.accountType !== 'professional') {
+      try {
+        const resp = await fetch('/api/auth/profile', {
+          method: 'PATCH',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${authToken}`,
+          },
+          body: JSON.stringify({ accountType: 'professional' }),
+        });
+        if (resp.ok) {
+          const data = await resp.json();
+          if (data.user) setUser(data.user);
+        }
+      } catch {
+        // Keep trying catalog fetch
+      }
+    }
+
+    setAccountProfile('professional');
+    await fetchLiveCatalog(authToken);
+    showToast('Tabela Salão conectada e liberada.');
   }
 
   function handleSignOut() {
     setAuthToken(null);
     setUser(null);
+    setAccountProfile('consumer');
     setOrders([]);
     setOrdersOpen(false);
-    showToast('Você saiu da sua conta.');
+    void fetchLiveCatalog(null);
+    showToast('Você saiu da sua conta. Exibindo preços para consumidor final.');
   }
 
   function addToCart(productId: string, variantId: string, quantity = 1) {
@@ -248,7 +307,6 @@ export default function App() {
     );
   }
 
-  const proDiscountPercent = Math.round(storeSettings.professionalDiscountRate * 100);
   const pixDiscountPercent = Math.round(storeSettings.pixDiscountRate * 100);
 
   return (
@@ -312,11 +370,12 @@ export default function App() {
               type="button"
               onClick={() => {
                 setView('store');
-                setAccountProfile('professional');
-                showToast(`Tabela Salão Profissional (-${proDiscountPercent}%) ativada.`);
-                window.setTimeout(() => {
-                  document.getElementById('catalogo')?.scrollIntoView({ behavior: 'smooth' });
-                }, 40);
+                void handleSelectPricingProfile('professional');
+                if (user) {
+                  window.setTimeout(() => {
+                    document.getElementById('catalogo')?.scrollIntoView({ behavior: 'smooth' });
+                  }, 40);
+                }
               }}
               className="transition-colors hover:text-[#111113] whitespace-nowrap shrink-0"
             >
@@ -331,7 +390,14 @@ export default function App() {
             </button>
             <button
               type="button"
-              onClick={() => (user ? setOrdersOpen(true) : setAuthModalOpen(true))}
+              onClick={() => {
+                if (user) {
+                  setOrdersOpen(true);
+                } else {
+                  setAuthDefaultProfile('consumer');
+                  setAuthModalOpen(true);
+                }
+              }}
               className="transition-colors hover:text-[#111113] whitespace-nowrap shrink-0"
             >
               {user ? `Conta · ${user.formattedPhone.slice(-4)}` : 'Entrar'}
@@ -361,9 +427,9 @@ export default function App() {
             settings={storeSettings}
             authToken={authToken}
             user={user}
-            accountProfile={accountProfile}
+            accountProfile={effectiveProfile}
             onAuthenticated={handleAuthenticated}
-            onChangeProfile={setAccountProfile}
+            onChangeProfile={(next) => void handleSelectPricingProfile(next)}
             onBackToStore={() => navigateView('store')}
             onOrderPaid={handleOrderPaid}
           />
@@ -417,9 +483,9 @@ export default function App() {
                   </div>
                   <div>
                     <p className="font-semibold text-white">
-                      Tabela Salão -{proDiscountPercent}%
+                      Tabela Salão Exclusiva
                     </p>
-                    <p className="mt-0.5 text-[#A1A1AA]">CPF home care ou CNPJ Pro</p>
+                    <p className="mt-0.5 text-[#A1A1AA]">Conecte seu cadastro para liberar</p>
                   </div>
                   <div>
                     <p className="font-semibold text-white">InfinitePay</p>
@@ -462,7 +528,7 @@ export default function App() {
                 </h2>
               </div>
 
-              {/* Customer Profile Switcher (Signature K'enzza Feature) */}
+              {/* Customer Profile Switcher (Salon prices locked until connected) */}
               <div className="flex flex-wrap items-center gap-3">
                 <span className="text-xs font-medium text-[#52525B]">
                   Tabela de preços:
@@ -470,25 +536,28 @@ export default function App() {
                 <div className="inline-flex rounded-lg bg-[#EFECE6] p-1">
                   <button
                     type="button"
-                    onClick={() => setAccountProfile('consumer')}
+                    onClick={() => void handleSelectPricingProfile('consumer')}
                     className={`rounded-md px-3.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
-                      accountProfile === 'consumer'
+                      effectiveProfile === 'consumer'
                         ? 'bg-white text-[#111113] shadow-sm'
                         : 'text-[#52525B] hover:text-[#111113]'
                     }`}
                   >
-                    Consumidor Final (CPF)
+                    Consumidor Final
                   </button>
                   <button
                     type="button"
-                    onClick={() => setAccountProfile('professional')}
-                    className={`rounded-md px-3.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
-                      accountProfile === 'professional'
+                    onClick={() => void handleSelectPricingProfile('professional')}
+                    className={`inline-flex items-center gap-1.5 rounded-md px-3.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
+                      effectiveProfile === 'professional'
                         ? 'bg-[#111113] text-white shadow-sm'
                         : 'text-[#52525B] hover:text-[#111113]'
                     }`}
                   >
-                    Salão / Profissional (-{proDiscountPercent}%)
+                    {!isSalonConnected && <Lock className="h-3 w-3 text-[#8C6D32]" />}
+                    {isSalonConnected
+                      ? 'Tabela Salão (Conectado)'
+                      : 'Preços Salão · Conectar'}
                   </button>
                 </div>
               </div>
@@ -552,7 +621,7 @@ export default function App() {
                   const defaultVariant = product.variants[0];
                   const unitPriceCents = resolveVariantPriceCents(
                     defaultVariant,
-                    accountProfile,
+                    effectiveProfile,
                     storeSettings.professionalDiscountRate
                   );
                   const pixPriceCents = Math.round(
@@ -615,7 +684,7 @@ export default function App() {
                               <span className="text-lg font-bold text-[#111113] tabular-nums">
                                 {formatBRL(unitPriceCents)}
                               </span>
-                              {accountProfile === 'professional' ? (
+                              {effectiveProfile === 'professional' ? (
                                 <span className="text-xs text-[#A1A1AA] line-through tabular-nums">
                                   {formatBRL(defaultVariant.priceCents)}
                                 </span>
@@ -712,8 +781,8 @@ export default function App() {
                     03. Tabela Direta Salão Pro
                   </h3>
                   <p className="mt-1.5 text-xs leading-relaxed text-[#52525B]">
-                    Profissionais da beleza e salões com CNPJ acessam linhas
-                    técnicas de 1L e colorações KColor com 25% de desconto imediato.
+                    Profissionais da beleza e salões conectados desbloqueiam a
+                    tabela exclusiva de salão em linhas técnicas de 1L e colorações KColor.
                   </p>
                 </div>
               </div>
@@ -786,7 +855,7 @@ export default function App() {
               <X className="h-5 w-5" />
             </button>
             <OtpAuthPanel
-              defaultProfile={accountProfile}
+              defaultProfile={authDefaultProfile}
               onAuthenticated={handleAuthenticated}
               enableWhatsapp={storeSettings.enableWhatsapp}
               enableSms={storeSettings.enableSms}
@@ -800,7 +869,7 @@ export default function App() {
         <ProductDetailModal
           product={selectedProduct}
           settings={storeSettings}
-          accountProfile={accountProfile}
+          accountProfile={effectiveProfile}
           onClose={() => setSelectedProduct(null)}
           onAddToCart={addToCart}
           onBuyNow={handleBuyNow}
@@ -813,7 +882,7 @@ export default function App() {
         items={cart}
         products={catalogProducts}
         settings={storeSettings}
-        accountProfile={accountProfile}
+        accountProfile={effectiveProfile}
         onClose={() => setCartOpen(false)}
         onUpdateQty={updateCartQty}
         onRemoveItem={removeCartItem}
