@@ -6,10 +6,12 @@ import express, { type NextFunction, type Request, type Response } from 'express
 import {
   FREE_SHIPPING_THRESHOLD_CENTS,
   PIX_DISCOUNT_RATE,
-  findCatalogVariant,
+  PRODUCTS,
+  PROFESSIONAL_DISCOUNT_RATE,
   formatBRL,
-  getUnitPriceCents,
   type AccountProfileType,
+  type Product,
+  type ProductCategory,
 } from './src/data/catalog.ts';
 
 dotenv.config();
@@ -87,7 +89,8 @@ interface OrderRecord {
   totalCents: number;
   items: OrderItemRecord[];
   address: SavedAddress;
-  status: 'pending_payment' | 'paid' | 'cancelled';
+  status: 'pending_payment' | 'paid' | 'shipped' | 'cancelled';
+  trackingCode?: string;
   mode: 'live' | 'sandbox';
   checkoutUrl?: string;
   transactionNsu?: string;
@@ -98,6 +101,7 @@ interface OrderRecord {
 
 interface AuthenticatedRequest extends Request {
   userPhone?: string;
+  isAdmin?: boolean;
 }
 
 // In-memory runtime stores (server-authoritative)
@@ -105,6 +109,99 @@ const users = new Map<string, UserRecord>();
 const otpChallenges = new Map<string, OtpChallenge>();
 const phoneOtpTimestamps = new Map<string, number[]>();
 const orders = new Map<string, OrderRecord>();
+
+// Mutable live catalog & store settings (managed via /admin)
+const catalogProducts: Product[] = structuredClone(PRODUCTS);
+const storeSettings = {
+  professionalDiscountRate: PROFESSIONAL_DISCOUNT_RATE,
+  pixDiscountRate: PIX_DISCOUNT_RATE,
+  freeShippingThresholdCents: FREE_SHIPPING_THRESHOLD_CENTS,
+};
+
+// Admin credential state (.env ADMIN_PASSWORD always takes priority)
+let claimedAdminCredential: { salt: string; hash: string } | null = null;
+const adminLoginAttempts = new Map<string, number[]>();
+const ADMIN_SESSION_TTL_MS = 8 * 60 * 60 * 1000;
+const ADMIN_RATE_WINDOW_MS = 15 * 60 * 1000;
+const ADMIN_MAX_ATTEMPTS_PER_WINDOW = 8;
+const ENV_PASSWORD_COMPARE_SALT = crypto.randomBytes(16).toString('hex');
+
+function findLiveCatalogVariant(productId: string, variantId: string) {
+  const product = catalogProducts.find((p) => p.id === productId);
+  if (!product) return null;
+  const variant = product.variants.find((v) => v.id === variantId);
+  if (!variant) return null;
+  return { product, variant };
+}
+
+function getLiveUnitPriceCents(
+  basePriceCents: number,
+  profile: AccountProfileType
+): number {
+  if (profile === 'professional') {
+    return Math.round(basePriceCents * (1 - storeSettings.professionalDiscountRate));
+  }
+  return basePriceCents;
+}
+
+function isEnvAdminPasswordSet(): boolean {
+  return Boolean(process.env.ADMIN_PASSWORD?.trim());
+}
+
+function signAdminSessionToken(): string {
+  const payload = Buffer.from(
+    JSON.stringify({
+      role: 'admin',
+      iat: Date.now(),
+      exp: Date.now() + ADMIN_SESSION_TTL_MS,
+    })
+  ).toString('base64url');
+  const signature = crypto
+    .createHmac('sha256', SESSION_SECRET)
+    .update(payload)
+    .digest('base64url');
+  return `${payload}.${signature}`;
+}
+
+function verifyAdminSessionToken(token: string): boolean {
+  const parts = token.split('.');
+  if (parts.length !== 2) return false;
+  const [payload, signature] = parts;
+  const expected = crypto
+    .createHmac('sha256', SESSION_SECRET)
+    .update(payload)
+    .digest('base64url');
+  const sigBuf = Buffer.from(signature);
+  const expBuf = Buffer.from(expected);
+  if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+    return false;
+  }
+  try {
+    const parsed = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
+    return (
+      parsed?.role === 'admin' &&
+      typeof parsed?.exp === 'number' &&
+      Date.now() <= parsed.exp
+    );
+  } catch {
+    return false;
+  }
+}
+
+function requireAdmin(req: AuthenticatedRequest, res: Response, next: NextFunction) {
+  const header = req.headers.authorization;
+  if (!header || !header.startsWith('Bearer ')) {
+    res.status(401).json({ error: 'Acesso administrativo não autenticado.' });
+    return;
+  }
+  const token = header.slice('Bearer '.length).trim();
+  if (!verifyAdminSessionToken(token)) {
+    res.status(401).json({ error: 'Sessão administrativa expirada ou inválida.' });
+    return;
+  }
+  req.isAdmin = true;
+  next();
+}
 
 function normalizeBrPhone(raw: unknown): string | null {
   if (typeof raw !== 'string') return null;
@@ -352,12 +449,29 @@ async function dispatchExternalOtp(
   return { status: 'preview', provider: 'preview' };
 }
 
+function notifyOrderShippedViaWhatsApp(order: OrderRecord): void {
+  if (!getEvolutionConfig()) return;
+  const msg = [
+    `*K'enzza Hair Professional*`,
+    ``,
+    `Seu pedido *${order.orderNsu}* foi enviado!`,
+    order.trackingCode ? `Código de rastreio: *${order.trackingCode}*` : '',
+    `Destino: ${order.address.city}/${order.address.state}`,
+    ``,
+    `Obrigado por comprar na K'enzza.`,
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  void sendEvolutionWhatsAppText(order.phone, msg);
+}
+
 function calculateShippingOptions(cepDigits: string, subtotalCents: number) {
   const regionDigit = Number(cepDigits[0] || '0');
   const isSoutheast = regionDigit >= 0 && regionDigit <= 3;
   const pacCents = isSoutheast ? 1890 : 2790;
   const sedexCents = isSoutheast ? 3190 : 4690;
-  const qualifiesFree = subtotalCents >= FREE_SHIPPING_THRESHOLD_CENTS;
+  const qualifiesFree = subtotalCents >= storeSettings.freeShippingThresholdCents;
 
   return {
     free: {
@@ -420,7 +534,359 @@ async function createServer() {
           process.env.TWILIO_AUTH_TOKEN?.trim() &&
           process.env.TWILIO_FROM_NUMBER?.trim()
       ),
+      adminPasswordFromEnv: isEnvAdminPasswordSet(),
     });
+  });
+
+  // Live public catalog + store settings
+  app.get('/api/catalog', (_req, res) => {
+    res.json({
+      products: catalogProducts,
+      settings: storeSettings,
+    });
+  });
+
+  // --- ADMIN AUTH & MANAGEMENT ROUTES ---
+  app.get('/api/admin/status', (_req, res) => {
+    if (isEnvAdminPasswordSet()) {
+      res.json({ configured: true, source: 'env' });
+      return;
+    }
+    if (claimedAdminCredential) {
+      res.json({ configured: true, source: 'claimed' });
+      return;
+    }
+    res.json({ configured: false, source: 'unclaimed' });
+  });
+
+  app.post('/api/admin/setup', (req, res) => {
+    if (isEnvAdminPasswordSet() || claimedAdminCredential) {
+      res.status(409).json({
+        error: 'A senha de administrador já está configurada.',
+      });
+      return;
+    }
+    const password = typeof req.body?.password === 'string' ? req.body.password.trim() : '';
+    if (password.length < 8 || password.length > 128) {
+      res.status(400).json({
+        error: 'Defina uma senha com no mínimo 8 caracteres.',
+      });
+      return;
+    }
+    const salt = crypto.randomBytes(16).toString('hex');
+    const hash = hashOtp(password, salt);
+    claimedAdminCredential = { salt, hash };
+
+    const token = signAdminSessionToken();
+    res.json({ token, source: 'claimed' });
+  });
+
+  app.post('/api/admin/login', (req, res) => {
+    const clientKey = req.ip || 'unknown';
+    const now = Date.now();
+    const recent = (adminLoginAttempts.get(clientKey) || []).filter(
+      (ts) => now - ts < ADMIN_RATE_WINDOW_MS
+    );
+
+    if (recent.length >= ADMIN_MAX_ATTEMPTS_PER_WINDOW) {
+      res.status(429).json({
+        error: 'Muitas tentativas incorretas. Aguarde alguns minutos.',
+      });
+      return;
+    }
+
+    const password = typeof req.body?.password === 'string' ? req.body.password.trim() : '';
+    if (!password) {
+      res.status(400).json({ error: 'Informe a senha de administrador.' });
+      return;
+    }
+
+    const envPassword = process.env.ADMIN_PASSWORD?.trim();
+    let isValid = false;
+
+    if (envPassword) {
+      // Constant-time comparison via scrypt digest so password length is never leaked
+      const expectedHash = hashOtp(envPassword, ENV_PASSWORD_COMPARE_SALT);
+      const candidateHash = hashOtp(password, ENV_PASSWORD_COMPARE_SALT);
+      isValid = timingSafeHexEqual(candidateHash, expectedHash);
+    } else if (claimedAdminCredential) {
+      const candidateHash = hashOtp(password, claimedAdminCredential.salt);
+      isValid = timingSafeHexEqual(candidateHash, claimedAdminCredential.hash);
+    } else {
+      res.status(400).json({
+        error: 'Nenhuma senha de administrador configurada ainda. Conclua a configuração inicial.',
+      });
+      return;
+    }
+
+    if (!isValid) {
+      recent.push(now);
+      adminLoginAttempts.set(clientKey, recent);
+      res.status(401).json({ error: 'Senha de administrador incorreta.' });
+      return;
+    }
+
+    adminLoginAttempts.delete(clientKey);
+    const token = signAdminSessionToken();
+    res.json({
+      token,
+      source: envPassword ? 'env' : 'claimed',
+    });
+  });
+
+  app.get('/api/admin/overview', requireAdmin, (_req, res) => {
+    const allOrders = Array.from(orders.values()).sort((a, b) =>
+      b.createdAt.localeCompare(a.createdAt)
+    );
+    const paidOrders = allOrders.filter((o) => o.status === 'paid' || o.status === 'shipped');
+    const pendingOrders = allOrders.filter((o) => o.status === 'pending_payment');
+    const totalRevenueCents = paidOrders.reduce((sum, o) => sum + o.totalCents, 0);
+
+    res.json({
+      metrics: {
+        totalRevenueCents,
+        paidOrdersCount: paidOrders.length,
+        pendingOrdersCount: pendingOrders.length,
+        totalOrdersCount: allOrders.length,
+        customersCount: users.size,
+        productsCount: catalogProducts.length,
+      },
+      settings: storeSettings,
+      integrations: {
+        infinitePayConfigured: Boolean(process.env.INFINITEPAY_HANDLE?.trim()),
+        whatsappConfigured: Boolean(getEvolutionConfig()),
+        whatsappProvider: 'evolution_api',
+        smsConfigured: Boolean(
+          process.env.TWILIO_ACCOUNT_SID?.trim() &&
+            process.env.TWILIO_AUTH_TOKEN?.trim() &&
+            process.env.TWILIO_FROM_NUMBER?.trim()
+        ),
+        adminPasswordFromEnv: isEnvAdminPasswordSet(),
+      },
+    });
+  });
+
+  app.get('/api/admin/orders', requireAdmin, (_req, res) => {
+    const allOrders = Array.from(orders.values()).sort((a, b) =>
+      b.createdAt.localeCompare(a.createdAt)
+    );
+    res.json({ orders: allOrders });
+  });
+
+  app.patch('/api/admin/orders/:orderNsu', requireAdmin, (req, res) => {
+    const orderNsu = String(req.params.orderNsu || '').trim();
+    const order = orders.get(orderNsu);
+    if (!order) {
+      res.status(404).json({ error: 'Pedido não encontrado.' });
+      return;
+    }
+
+    const nextStatus = req.body?.status;
+    if (
+      nextStatus !== 'pending_payment' &&
+      nextStatus !== 'paid' &&
+      nextStatus !== 'shipped' &&
+      nextStatus !== 'cancelled'
+    ) {
+      res.status(400).json({ error: 'Status de pedido inválido.' });
+      return;
+    }
+
+    const prevStatus = order.status;
+    order.status = nextStatus;
+
+    if (typeof req.body?.trackingCode === 'string') {
+      order.trackingCode = req.body.trackingCode.trim().slice(0, 60) || undefined;
+    }
+    if (nextStatus === 'paid' && !order.paidAt) {
+      order.paidAt = new Date().toISOString();
+    }
+    if (nextStatus === 'paid' && prevStatus === 'pending_payment') {
+      notifyOrderPaidViaWhatsApp(order);
+    }
+    if (nextStatus === 'shipped' && prevStatus !== 'shipped') {
+      notifyOrderShippedViaWhatsApp(order);
+    }
+
+    res.json({ order });
+  });
+
+  app.get('/api/admin/customers', requireAdmin, (_req, res) => {
+    const allOrders = Array.from(orders.values());
+    const customerList = Array.from(users.values())
+      .map((u) => {
+        const customerOrders = allOrders.filter((o) => o.phone === u.phone);
+        const totalSpentCents = customerOrders
+          .filter((o) => o.status === 'paid' || o.status === 'shipped')
+          .reduce((sum, o) => sum + o.totalCents, 0);
+        return {
+          ...u,
+          formattedPhone: formatBrPhoneDisplay(u.phone),
+          ordersCount: customerOrders.length,
+          totalSpentCents,
+        };
+      })
+      .sort((a, b) => b.lastLoginAt.localeCompare(a.lastLoginAt));
+
+    res.json({ customers: customerList });
+  });
+
+  app.patch('/api/admin/customers/:phone', requireAdmin, (req, res) => {
+    const phone = normalizeBrPhone(req.params.phone);
+    if (!phone) {
+      res.status(400).json({ error: 'Telefone inválido.' });
+      return;
+    }
+    const user = users.get(phone);
+    if (!user) {
+      res.status(404).json({ error: 'Cliente não encontrado.' });
+      return;
+    }
+    if (req.body?.accountType === 'consumer' || req.body?.accountType === 'professional') {
+      user.accountType = req.body.accountType;
+    }
+    res.json({
+      customer: {
+        ...user,
+        formattedPhone: formatBrPhoneDisplay(user.phone),
+      },
+    });
+  });
+
+  app.patch(
+    '/api/admin/catalog/:productId/variants/:variantId',
+    requireAdmin,
+    (req, res) => {
+      const found = findLiveCatalogVariant(
+        String(req.params.productId || ''),
+        String(req.params.variantId || '')
+      );
+      if (!found) {
+        res.status(404).json({ error: 'Produto ou variação não encontrada.' });
+        return;
+      }
+
+      if (req.body?.priceCents !== undefined) {
+        const price = Number(req.body.priceCents);
+        if (!Number.isInteger(price) || price < 100 || price > 100_000_00) {
+          res.status(400).json({ error: 'Preço inválido (em centavos).' });
+          return;
+        }
+        found.variant.priceCents = price;
+      }
+
+      if (typeof req.body?.inStock === 'boolean') {
+        found.variant.inStock = req.body.inStock;
+      }
+
+      res.json({ product: found.product, variant: found.variant });
+    }
+  );
+
+  app.post('/api/admin/catalog', requireAdmin, (req, res) => {
+    const name = String(req.body?.name || '').trim().slice(0, 100);
+    const line = String(req.body?.line || 'Linha Profissional').trim().slice(0, 60);
+    const rawCategory = String(req.body?.category || 'tratamentos');
+    const validCategories: Record<string, { id: ProductCategory; label: string }> = {
+      tratamentos: { id: 'tratamentos', label: 'Tratamentos' },
+      coloracao: { id: 'coloracao', label: 'Coloração KColor' },
+      ecotherapy: { id: 'ecotherapy', label: 'Ecotherapy' },
+      finalizadores: { id: 'finalizadores', label: 'Finalizadores' },
+    };
+    const cat = validCategories[rawCategory] || validCategories.tratamentos;
+    const shortDescription = String(req.body?.shortDescription || '').trim().slice(0, 220);
+    const variantLabel = String(req.body?.variantLabel || '300 ml').trim().slice(0, 60);
+    const sku = String(req.body?.sku || `KNZ-${Date.now().toString(36).toUpperCase()}`)
+      .trim()
+      .toUpperCase()
+      .slice(0, 24);
+    const priceCents = Number(req.body?.priceCents);
+
+    if (name.length < 3) {
+      res.status(400).json({ error: 'Informe um nome de produto válido.' });
+      return;
+    }
+    if (!Number.isInteger(priceCents) || priceCents < 100 || priceCents > 100_000_00) {
+      res.status(400).json({ error: 'Informe um preço válido.' });
+      return;
+    }
+
+    const slugBase = name
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-|-$/g, '');
+    const id = `${slugBase || 'produto'}-${crypto.randomBytes(2).toString('hex')}`;
+
+    const categoryImages: Record<ProductCategory, string> = {
+      tratamentos: '/src/assets/images/product_all_impact_1796348738492.jpg',
+      coloracao: '/src/assets/images/product_kcolor_tube_1796348737843.jpg',
+      ecotherapy: '/src/assets/images/product_ecotherapy_duo_1796348740110.jpg',
+      finalizadores: '/src/assets/images/product_absolut_fluido_1796348738034.jpg',
+    };
+
+    const newProduct: Product = {
+      id,
+      slug: id,
+      name,
+      line,
+      category: cat.id,
+      categoryLabel: cat.label,
+      shortDescription:
+        shortDescription || 'Fórmula profissional K\'enzza Hair Professional de alta performance.',
+      description:
+        shortDescription || 'Desenvolvido para resultados de salão com máxima performance e brilho.',
+      highlights: [
+        'Qualidade profissional K\'enzza Hair Professional',
+        'Disponível para consumidor final e tabela Salão Pro',
+      ],
+      usage: 'Aplicar conforme recomendação técnica profissional K\'enzza.',
+      image: categoryImages[cat.id],
+      tag: 'Lançamento',
+      variants: [
+        {
+          id: `${id}-default`,
+          label: variantLabel,
+          detail: 'Apresentação oficial K\'enzza',
+          priceCents,
+          sku,
+          inStock: true,
+        },
+      ],
+    };
+
+    catalogProducts.unshift(newProduct);
+    res.status(201).json({ product: newProduct });
+  });
+
+  app.patch('/api/admin/settings', requireAdmin, (req, res) => {
+    if (req.body?.professionalDiscountRate !== undefined) {
+      const rate = Number(req.body.professionalDiscountRate);
+      if (!Number.isFinite(rate) || rate < 0 || rate > 0.6) {
+        res.status(400).json({ error: 'Desconto profissional deve estar entre 0% e 60%.' });
+        return;
+      }
+      storeSettings.professionalDiscountRate = Math.round(rate * 100) / 100;
+    }
+    if (req.body?.pixDiscountRate !== undefined) {
+      const rate = Number(req.body.pixDiscountRate);
+      if (!Number.isFinite(rate) || rate < 0 || rate > 0.25) {
+        res.status(400).json({ error: 'Desconto Pix deve estar entre 0% e 25%.' });
+        return;
+      }
+      storeSettings.pixDiscountRate = Math.round(rate * 100) / 100;
+    }
+    if (req.body?.freeShippingThresholdCents !== undefined) {
+      const cents = Number(req.body.freeShippingThresholdCents);
+      if (!Number.isInteger(cents) || cents < 0 || cents > 10_000_00) {
+        res.status(400).json({ error: 'Valor mínimo para frete grátis inválido.' });
+        return;
+      }
+      storeSettings.freeShippingThresholdCents = cents;
+    }
+
+    res.json({ settings: storeSettings });
   });
 
   // 1. Request Passwordless OTP via WhatsApp or SMS
@@ -763,13 +1229,13 @@ async function createServer() {
         return;
       }
 
-      const found = findCatalogVariant(productId, variantId);
+      const found = findLiveCatalogVariant(productId, variantId);
       if (!found || !found.variant.inStock) {
         res.status(400).json({ error: 'Produto indisponível no catálogo.' });
         return;
       }
 
-      const unitPriceCents = getUnitPriceCents(found.variant.priceCents, accountType);
+      const unitPriceCents = getLiveUnitPriceCents(found.variant.priceCents, accountType);
       const totalPriceCents = unitPriceCents * quantity;
       subtotalCents += totalPriceCents;
 
@@ -799,7 +1265,9 @@ async function createServer() {
 
     const shippingCents = shippingOptions[shippingMethod].priceCents;
     const pixDiscountCents =
-      paymentMethod === 'pix' ? Math.round(subtotalCents * PIX_DISCOUNT_RATE) : 0;
+      paymentMethod === 'pix'
+        ? Math.round(subtotalCents * storeSettings.pixDiscountRate)
+        : 0;
     const totalCents = Math.max(100, subtotalCents - pixDiscountCents + shippingCents);
 
     const orderNsu = `KNZ-${Date.now().toString(36).toUpperCase()}-${crypto
@@ -815,7 +1283,7 @@ async function createServer() {
     const infinitePayItems = resolvedItems.map((it) => {
       const discountedUnit =
         paymentMethod === 'pix'
-          ? Math.round(it.unitPriceCents * (1 - PIX_DISCOUNT_RATE))
+          ? Math.round(it.unitPriceCents * (1 - storeSettings.pixDiscountRate))
           : it.unitPriceCents;
       return {
         description: `${it.name} (${it.variantLabel})`,

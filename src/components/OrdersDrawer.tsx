@@ -103,10 +103,19 @@ export function OrdersDrawer({
                     <span className="font-mono text-xs font-bold text-[#111113] tabular-nums">
                       {order.orderNsu}
                     </span>
-                    {order.status === 'paid' ? (
+                    {order.status === 'shipped' ? (
+                      <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#15803D]">
+                        <CheckCircle2 className="h-3.5 w-3.5" />
+                        Enviado{order.trackingCode ? ` · ${order.trackingCode}` : ''}
+                      </span>
+                    ) : order.status === 'paid' ? (
                       <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#15803D]">
                         <CheckCircle2 className="h-3.5 w-3.5" />
                         Pago · Preparando Envio
+                      </span>
+                    ) : order.status === 'cancelled' ? (
+                      <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#B91C1C]">
+                        Cancelado
                       </span>
                     ) : (
                       <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#8C6D32]">

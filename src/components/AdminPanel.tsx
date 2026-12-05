@@ -1,0 +1,1284 @@
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import {
+  ArrowLeft,
+  Check,
+  CheckCircle2,
+  KeyRound,
+  LayoutDashboard,
+  Lock,
+  LogOut,
+  Package,
+  Plus,
+  RefreshCw,
+  Search,
+  Settings,
+  ShieldCheck,
+  ShoppingBag,
+  Truck,
+  Users,
+  XCircle,
+} from 'lucide-react';
+import {
+  formatBRL,
+  type Product,
+  type ProductCategory,
+} from '../data/catalog';
+import type {
+  AdminCustomerRecord,
+  IntegrationStatus,
+  OrderRecord,
+  StoreSettings,
+} from '../types/store';
+
+interface AdminPanelProps {
+  onBackToStore: () => void;
+  onCatalogMutated: () => void;
+}
+
+type AdminTab = 'overview' | 'orders' | 'catalog' | 'customers' | 'integrations';
+
+interface OverviewMetrics {
+  totalRevenueCents: number;
+  paidOrdersCount: number;
+  pendingOrdersCount: number;
+  totalOrdersCount: number;
+  customersCount: number;
+  productsCount: number;
+}
+
+export function AdminPanel({ onBackToStore, onCatalogMutated }: AdminPanelProps) {
+  const [adminToken, setAdminToken] = useState<string | null>(null);
+  const [authStatus, setAuthStatus] = useState<{
+    loaded: boolean;
+    configured: boolean;
+    source: 'env' | 'claimed' | 'unclaimed';
+  }>({ loaded: false, configured: false, source: 'unclaimed' });
+
+  // Login / Setup form state
+  const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [authLoading, setAuthLoading] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+
+  // Dashboard state
+  const [activeTab, setActiveTab] = useState<AdminTab>('overview');
+  const [loadingData, setLoadingData] = useState(false);
+  const [metrics, setMetrics] = useState<OverviewMetrics | null>(null);
+  const [settings, setSettings] = useState<StoreSettings>({
+    professionalDiscountRate: 0.25,
+    pixDiscountRate: 0.05,
+    freeShippingThresholdCents: 29900,
+  });
+  const [integrations, setIntegrations] = useState<IntegrationStatus | null>(null);
+  const [orders, setOrders] = useState<OrderRecord[]>([]);
+  const [customers, setCustomers] = useState<AdminCustomerRecord[]>([]);
+  const [products, setProducts] = useState<Product[]>([]);
+  const [feedback, setFeedback] = useState<string | null>(null);
+
+  // Filters & inline edits
+  const [orderSearch, setOrderSearch] = useState('');
+  const [orderFilter, setOrderFilter] = useState<
+    'all' | 'paid' | 'pending_payment' | 'shipped' | 'cancelled'
+  >('all');
+  const [trackingDrafts, setTrackingDrafts] = useState<Record<string, string>>({});
+  const [priceDrafts, setPriceDrafts] = useState<Record<string, string>>({});
+  const [savingKey, setSavingKey] = useState<string | null>(null);
+
+  // Settings draft inputs
+  const [proDiscountInput, setProDiscountInput] = useState('25');
+  const [pixDiscountInput, setPixDiscountInput] = useState('5');
+  const [freeShipInput, setFreeShipInput] = useState('299.00');
+
+  // New product form
+  const [showNewProductForm, setShowNewProductForm] = useState(false);
+  const [newProdName, setNewProdName] = useState('');
+  const [newProdLine, setNewProdLine] = useState('Linha Profissional');
+  const [newProdCategory, setNewProdCategory] = useState<ProductCategory>('tratamentos');
+  const [newProdVariantLabel, setNewProdVariantLabel] = useState('300 ml');
+  const [newProdPriceReais, setNewProdPriceReais] = useState('89.90');
+  const [newProdSku, setNewProdSku] = useState('');
+  const [newProdDesc, setNewProdDesc] = useState('');
+
+  function flash(msg: string) {
+    setFeedback(msg);
+    window.setTimeout(() => {
+      setFeedback((prev) => (prev === msg ? null : prev));
+    }, 3000);
+  }
+
+  useEffect(() => {
+    let active = true;
+    fetch('/api/admin/status')
+      .then((r) => r.json())
+      .then((data) => {
+        if (!active) return;
+        setAuthStatus({
+          loaded: true,
+          configured: Boolean(data.configured),
+          source: data.source || 'unclaimed',
+        });
+      })
+      .catch(() => {
+        if (!active) return;
+        setAuthStatus({ loaded: true, configured: false, source: 'unclaimed' });
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const loadAllAdminData = useCallback(async (token: string) => {
+    setLoadingData(true);
+    try {
+      const headers = { Authorization: `Bearer ${token}` };
+      const [overviewResp, ordersResp, customersResp, catalogResp] = await Promise.all([
+        fetch('/api/admin/overview', { headers }),
+        fetch('/api/admin/orders', { headers }),
+        fetch('/api/admin/customers', { headers }),
+        fetch('/api/catalog'),
+      ]);
+
+      if (overviewResp.status === 401) {
+        setAdminToken(null);
+        setAuthError('Sessão administrativa expirada. Entre novamente.');
+        return;
+      }
+
+      if (overviewResp.ok) {
+        const ov = await overviewResp.json();
+        setMetrics(ov.metrics);
+        setSettings(ov.settings);
+        setIntegrations(ov.integrations);
+        setProDiscountInput(String(Math.round(ov.settings.professionalDiscountRate * 100)));
+        setPixDiscountInput(String(Math.round(ov.settings.pixDiscountRate * 100)));
+        setFreeShipInput((ov.settings.freeShippingThresholdCents / 100).toFixed(2));
+      }
+      if (ordersResp.ok) {
+        const od = await ordersResp.json();
+        setOrders(Array.isArray(od.orders) ? od.orders : []);
+      }
+      if (customersResp.ok) {
+        const cu = await customersResp.json();
+        setCustomers(Array.isArray(cu.customers) ? cu.customers : []);
+      }
+      if (catalogResp.ok) {
+        const cat = await catalogResp.json();
+        const prods: Product[] = Array.isArray(cat.products) ? cat.products : [];
+        setProducts(prods);
+        const drafts: Record<string, string> = {};
+        prods.forEach((p) => {
+          p.variants.forEach((v) => {
+            drafts[`${p.id}:${v.id}`] = (v.priceCents / 100).toFixed(2);
+          });
+        });
+        setPriceDrafts(drafts);
+      }
+    } finally {
+      setLoadingData(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (adminToken) {
+      void loadAllAdminData(adminToken);
+    }
+  }, [adminToken, loadAllAdminData]);
+
+  async function handleSetupSubmit(e: FormEvent) {
+    e.preventDefault();
+    setAuthError(null);
+    if (password.length < 8) {
+      setAuthError('A senha deve ter pelo menos 8 caracteres.');
+      return;
+    }
+    if (password !== confirmPassword) {
+      setAuthError('As senhas digitadas não coincidem.');
+      return;
+    }
+    setAuthLoading(true);
+    try {
+      const resp = await fetch('/api/admin/setup', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) {
+        setAuthError(data.error || 'Não foi possível definir a senha.');
+        return;
+      }
+      setPassword('');
+      setConfirmPassword('');
+      setAuthStatus({ loaded: true, configured: true, source: 'claimed' });
+      setAdminToken(data.token);
+    } catch {
+      setAuthError('Falha de conexão com o servidor.');
+    } finally {
+      setAuthLoading(false);
+    }
+  }
+
+  async function handleLoginSubmit(e: FormEvent) {
+    e.preventDefault();
+    setAuthError(null);
+    setAuthLoading(true);
+    try {
+      const resp = await fetch('/api/admin/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) {
+        setAuthError(data.error || 'Senha incorreta.');
+        return;
+      }
+      setPassword('');
+      setAdminToken(data.token);
+    } catch {
+      setAuthError('Falha de conexão com o servidor.');
+    } finally {
+      setAuthLoading(false);
+    }
+  }
+
+  async function handleUpdateOrder(
+    orderNsu: string,
+    status: OrderRecord['status'],
+    trackingCode?: string
+  ) {
+    if (!adminToken) return;
+    setSavingKey(orderNsu);
+    try {
+      const resp = await fetch(`/api/admin/orders/${encodeURIComponent(orderNsu)}`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify({ status, trackingCode }),
+      });
+      if (resp.ok) {
+        flash(`Pedido ${orderNsu} atualizado.`);
+        await loadAllAdminData(adminToken);
+      }
+    } finally {
+      setSavingKey(null);
+    }
+  }
+
+  async function handleToggleCustomerType(customer: AdminCustomerRecord) {
+    if (!adminToken) return;
+    const nextType = customer.accountType === 'professional' ? 'consumer' : 'professional';
+    setSavingKey(customer.phone);
+    try {
+      const resp = await fetch(
+        `/api/admin/customers/${encodeURIComponent(customer.phone)}`,
+        {
+          method: 'PATCH',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${adminToken}`,
+          },
+          body: JSON.stringify({ accountType: nextType }),
+        }
+      );
+      if (resp.ok) {
+        flash(
+          `Perfil de +55 ${customer.formattedPhone} alterado para ${
+            nextType === 'professional' ? 'Salão Profissional' : 'Consumidor Final'
+          }.`
+        );
+        await loadAllAdminData(adminToken);
+      }
+    } finally {
+      setSavingKey(null);
+    }
+  }
+
+  async function handleSaveVariant(
+    productId: string,
+    variantId: string,
+    inStock: boolean
+  ) {
+    if (!adminToken) return;
+    const key = `${productId}:${variantId}`;
+    const parsedReais = Number((priceDrafts[key] || '0').replace(',', '.'));
+    if (!Number.isFinite(parsedReais) || parsedReais < 1) {
+      flash('Informe um preço válido em reais.');
+      return;
+    }
+    const priceCents = Math.round(parsedReais * 100);
+    setSavingKey(key);
+    try {
+      const resp = await fetch(
+        `/api/admin/catalog/${encodeURIComponent(productId)}/variants/${encodeURIComponent(
+          variantId
+        )}`,
+        {
+          method: 'PATCH',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${adminToken}`,
+          },
+          body: JSON.stringify({ priceCents, inStock }),
+        }
+      );
+      if (resp.ok) {
+        flash('Produto atualizado na loja.');
+        onCatalogMutated();
+        await loadAllAdminData(adminToken);
+      }
+    } finally {
+      setSavingKey(null);
+    }
+  }
+
+  async function handleCreateProduct(e: FormEvent) {
+    e.preventDefault();
+    if (!adminToken) return;
+    const parsedReais = Number(newProdPriceReais.replace(',', '.'));
+    if (!newProdName.trim() || !Number.isFinite(parsedReais) || parsedReais < 1) {
+      flash('Preencha nome e preço válido para cadastrar o produto.');
+      return;
+    }
+    setSavingKey('new-product');
+    try {
+      const resp = await fetch('/api/admin/catalog', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify({
+          name: newProdName.trim(),
+          line: newProdLine.trim(),
+          category: newProdCategory,
+          variantLabel: newProdVariantLabel.trim(),
+          sku: newProdSku.trim() || undefined,
+          shortDescription: newProdDesc.trim(),
+          priceCents: Math.round(parsedReais * 100),
+        }),
+      });
+      if (resp.ok) {
+        setNewProdName('');
+        setNewProdSku('');
+        setNewProdDesc('');
+        setShowNewProductForm(false);
+        flash('Novo produto publicado no catálogo.');
+        onCatalogMutated();
+        await loadAllAdminData(adminToken);
+      }
+    } finally {
+      setSavingKey(null);
+    }
+  }
+
+  async function handleSaveSettings(e: FormEvent) {
+    e.preventDefault();
+    if (!adminToken) return;
+    const proRate = Number(proDiscountInput.replace(',', '.')) / 100;
+    const pixRate = Number(pixDiscountInput.replace(',', '.')) / 100;
+    const freeCents = Math.round(Number(freeShipInput.replace(',', '.')) * 100);
+    setSavingKey('settings');
+    try {
+      const resp = await fetch('/api/admin/settings', {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify({
+          professionalDiscountRate: proRate,
+          pixDiscountRate: pixRate,
+          freeShippingThresholdCents: freeCents,
+        }),
+      });
+      if (resp.ok) {
+        flash('Regras comerciais atualizadas em toda a loja.');
+        onCatalogMutated();
+        await loadAllAdminData(adminToken);
+      }
+    } finally {
+      setSavingKey(null);
+    }
+  }
+
+  const filteredOrders = useMemo(() => {
+    const q = orderSearch.trim().toLowerCase();
+    return orders.filter((o) => {
+      if (orderFilter !== 'all' && o.status !== orderFilter) return false;
+      if (!q) return true;
+      return (
+        o.orderNsu.toLowerCase().includes(q) ||
+        o.customerName.toLowerCase().includes(q) ||
+        o.phone.includes(q)
+      );
+    });
+  }, [orders, orderFilter, orderSearch]);
+
+  // --- LOGIN / FIRST-RUN SETUP SCREEN ---
+  if (!adminToken) {
+    return (
+      <div className="min-h-screen bg-[#FAF9F7] px-4 py-12 text-[#111113]">
+        <div className="mx-auto max-w-md">
+          <button
+            type="button"
+            onClick={onBackToStore}
+            className="inline-flex items-center gap-1.5 text-xs font-medium text-[#52525B] hover:text-[#111113]"
+          >
+            <ArrowLeft className="h-4 w-4" />
+            Voltar para a loja K'enzza
+          </button>
+
+          <div className="mt-6 rounded-xl border border-[#E6E3DD] bg-white p-7 sm:p-8">
+            <div className="flex items-center gap-2.5 text-xs font-semibold text-[#8C6D32]">
+              <Lock className="h-4 w-4" />
+              <span>Administração · K'enzza Hair Professional</span>
+            </div>
+
+            {!authStatus.loaded ? (
+              <p className="mt-4 text-sm text-[#71717A]">Verificando configuração...</p>
+            ) : authStatus.source === 'unclaimed' ? (
+              <form onSubmit={handleSetupSubmit} className="mt-4 space-y-4">
+                <div>
+                  <h1 className="font-display text-3xl font-semibold text-[#111113]">
+                    Configurar senha do Admin
+                  </h1>
+                  <p className="mt-1.5 text-xs leading-relaxed text-[#52525B]">
+                    A variável <code className="font-mono text-[#111113]">ADMIN_PASSWORD</code>{' '}
+                    ainda não está definida no <code className="font-mono text-[#111113]">.env</code>.
+                    Crie uma senha temporária para acessar agora — em produção, defina{' '}
+                    <code className="font-mono text-[#111113]">ADMIN_PASSWORD</code> no servidor
+                    (que sempre terá prioridade).
+                  </p>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="admin-setup-pass"
+                    className="block text-xs font-medium text-[#3F3F46]"
+                  >
+                    Nova senha de administrador (mín. 8 caracteres)
+                  </label>
+                  <input
+                    id="admin-setup-pass"
+                    type="password"
+                    autoComplete="new-password"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="••••••••••••"
+                    className="mt-1.5 w-full rounded-lg border border-[#D9D5CD] bg-white px-3.5 py-2.5 text-sm text-[#111113] focus:border-[#111113] focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="admin-setup-confirm"
+                    className="block text-xs font-medium text-[#3F3F46]"
+                  >
+                    Confirmar senha
+                  </label>
+                  <input
+                    id="admin-setup-confirm"
+                    type="password"
+                    autoComplete="new-password"
+                    value={confirmPassword}
+                    onChange={(e) => setConfirmPassword(e.target.value)}
+                    placeholder="••••••••••••"
+                    className="mt-1.5 w-full rounded-lg border border-[#D9D5CD] bg-white px-3.5 py-2.5 text-sm text-[#111113] focus:border-[#111113] focus:outline-none"
+                  />
+                </div>
+
+                {authError && (
+                  <p role="alert" className="text-xs font-medium text-[#B91C1C]">
+                    {authError}
+                  </p>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={authLoading}
+                  className="flex w-full items-center justify-center gap-2 rounded-lg bg-[#111113] px-5 py-3 text-sm font-semibold text-white transition-colors hover:bg-[#27272A] disabled:opacity-60"
+                >
+                  <KeyRound className="h-4 w-4 text-[#C9A96E]" />
+                  {authLoading ? 'Salvando...' : 'Definir senha e entrar'}
+                </button>
+              </form>
+            ) : (
+              <form onSubmit={handleLoginSubmit} className="mt-4 space-y-4">
+                <div>
+                  <h1 className="font-display text-3xl font-semibold text-[#111113]">
+                    Entrar no Painel Admin
+                  </h1>
+                  <p className="mt-1.5 text-xs text-[#52525B]">
+                    {authStatus.source === 'env'
+                      ? 'Autenticação protegida via ADMIN_PASSWORD no .env do servidor.'
+                      : 'Digite a senha de administrador definida nesta sessão.'}
+                  </p>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="admin-login-pass"
+                    className="block text-xs font-medium text-[#3F3F46]"
+                  >
+                    Senha de administrador
+                  </label>
+                  <input
+                    id="admin-login-pass"
+                    type="password"
+                    autoComplete="current-password"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="Digite sua senha do .env"
+                    className="mt-1.5 w-full rounded-lg border border-[#D9D5CD] bg-white px-3.5 py-2.5 text-sm text-[#111113] focus:border-[#111113] focus:outline-none"
+                  />
+                </div>
+
+                {authError && (
+                  <p role="alert" className="text-xs font-medium text-[#B91C1C]">
+                    {authError}
+                  </p>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={authLoading}
+                  className="flex w-full items-center justify-center gap-2 rounded-lg bg-[#111113] px-5 py-3 text-sm font-semibold text-white transition-colors hover:bg-[#27272A] disabled:opacity-60"
+                >
+                  <ShieldCheck className="h-4 w-4 text-[#C9A96E]" />
+                  {authLoading ? 'Verificando...' : 'Acessar painel'}
+                </button>
+              </form>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // --- AUTHENTICATED ADMIN DASHBOARD ---
+  const navItems: Array<{ id: AdminTab; label: string; icon: typeof LayoutDashboard }> = [
+    { id: 'overview', label: 'Visão Geral', icon: LayoutDashboard },
+    { id: 'orders', label: 'Pedidos', icon: ShoppingBag },
+    { id: 'catalog', label: 'Produtos & Preços', icon: Package },
+    { id: 'customers', label: 'Clientes & Salões', icon: Users },
+    { id: 'integrations', label: 'Integrações', icon: Settings },
+  ];
+
+  const currentTabLabel =
+    navItems.find((n) => n.id === activeTab)?.label || 'Visão Geral';
+
+  return (
+    <div className="flex min-h-screen bg-[#FAF9F7] text-[#111113]">
+      {/* Left Sidebar (240px on desktop) */}
+      <aside className="hidden w-60 shrink-0 flex-col justify-between border-r border-[#E6E3DD] bg-white lg:flex">
+        <div>
+          <div className="flex h-16 items-center justify-between border-b border-[#E6E3DD] px-5">
+            <span className="font-display text-2xl font-bold text-[#111113]">
+              K'enzza
+            </span>
+            <span className="text-[11px] font-semibold text-[#8C6D32]">Admin</span>
+          </div>
+
+          <nav className="space-y-1 p-3" aria-label="Menu administrativo">
+            {navItems.map((item) => {
+              const Icon = item.icon;
+              const isActive = activeTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setActiveTab(item.id)}
+                  className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2.5 text-left text-xs font-semibold transition-colors whitespace-nowrap ${
+                    isActive
+                      ? 'bg-[#111113] text-white'
+                      : 'text-[#52525B] hover:bg-[#F2F0EC] hover:text-[#111113]'
+                  }`}
+                >
+                  <Icon className="h-4 w-4 shrink-0" />
+                  <span>{item.label}</span>
+                </button>
+              );
+            })}
+          </nav>
+        </div>
+
+        <div className="space-y-1 border-t border-[#E6E3DD] p-3">
+          <button
+            type="button"
+            onClick={onBackToStore}
+            className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-xs font-medium text-[#52525B] hover:bg-[#F2F0EC] hover:text-[#111113]"
+          >
+            <ArrowLeft className="h-4 w-4" />
+            Ver loja pública
+          </button>
+          <button
+            type="button"
+            onClick={() => setAdminToken(null)}
+            className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-xs font-medium text-[#B91C1C] hover:bg-[#FEF2F2]"
+          >
+            <LogOut className="h-4 w-4" />
+            Sair do Admin
+          </button>
+        </div>
+      </aside>
+
+      {/* Main Content */}
+      <div className="flex min-w-0 flex-1 flex-col">
+        {/* Top Breadcrumb Bar */}
+        <header className="flex h-16 items-center justify-between gap-4 border-b border-[#E6E3DD] bg-white px-4 sm:px-8">
+          <div className="flex items-center gap-2 text-xs text-[#71717A] whitespace-nowrap">
+            <span className="font-semibold text-[#111113]">K'enzza Admin</span>
+            <span aria-hidden="true">/</span>
+            <span className="text-[#111113]">{currentTabLabel}</span>
+          </div>
+
+          <div className="flex items-center gap-2.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => adminToken && void loadAllAdminData(adminToken)}
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[#E6E3DD] bg-white px-3 text-xs font-medium text-[#111113] hover:bg-[#F2F0EC] whitespace-nowrap shrink-0"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${loadingData ? 'animate-spin' : ''}`} />
+              Atualizar
+            </button>
+            <button
+              type="button"
+              onClick={onBackToStore}
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#111113] px-3.5 text-xs font-semibold text-white hover:bg-[#27272A] whitespace-nowrap shrink-0"
+            >
+              Abrir Loja
+            </button>
+          </div>
+        </header>
+
+        {/* Mobile Tab Selector */}
+        <div className="flex gap-1 overflow-x-auto border-b border-[#E6E3DD] bg-white px-4 py-2 lg:hidden">
+          {navItems.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => setActiveTab(item.id)}
+              className={`rounded-md px-3 py-1.5 text-xs font-semibold whitespace-nowrap shrink-0 ${
+                activeTab === item.id
+                  ? 'bg-[#111113] text-white'
+                  : 'text-[#52525B] hover:bg-[#F2F0EC]'
+              }`}
+            >
+              {item.label}
+            </button>
+          ))}
+        </div>
+
+        <main className="flex-1 p-4 sm:p-8">
+          {feedback && (
+            <div
+              role="status"
+              className="mb-6 flex items-center gap-2 rounded-lg border border-[#BBF7D0] bg-[#F0FDF4] px-4 py-2.5 text-xs font-medium text-[#15803D]"
+            >
+              <Check className="h-4 w-4 shrink-0" />
+              <span>{feedback}</span>
+            </div>
+          )}
+
+          {/* TAB: OVERVIEW */}
+          {activeTab === 'overview' && (
+            <div className="space-y-8">
+              {/* 4-column tabular KPI strip */}
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+                <div className="rounded-xl border border-[#E6E3DD] bg-white p-5">
+                  <p className="text-xs font-medium text-[#71717A]">Receita confirmada</p>
+                  <p className="mt-2 font-mono text-2xl font-bold text-[#111113] tabular-nums">
+                    {formatBRL(metrics?.totalRevenueCents || 0)}
+                  </p>
+                  <p className="mt-1 text-[11px] text-[#15803D]">
+                    InfinitePay · Pix e Cartão
+                  </p>
+                </div>
+
+                <div className="rounded-xl border border-[#E6E3DD] bg-white p-5">
+                  <p className="text-xs font-medium text-[#71717A]">Pedidos pagos / enviados</p>
+                  <p className="mt-2 font-mono text-2xl font-bold text-[#111113] tabular-nums">
+                    {metrics?.paidOrdersCount || 0}
+                  </p>
+                  <p className="mt-1 text-[11px] text-[#71717A] tabular-nums">
+                    {metrics?.pendingOrdersCount || 0} aguardando pagamento
+                  </p>
+                </div>
+
+                <div className="rounded-xl border border-[#E6E3DD] bg-white p-5">
+                  <p className="text-xs font-medium text-[#71717A]">Clientes WhatsApp / SMS</p>
+                  <p className="mt-2 font-mono text-2xl font-bold text-[#111113] tabular-nums">
+                    {metrics?.customersCount || 0}
+                  </p>
+                  <p className="mt-1 text-[11px] text-[#71717A]">
+                    Autenticados sem senha
+                  </p>
+                </div>
+
+                <div className="rounded-xl border border-[#E6E3DD] bg-white p-5">
+                  <p className="text-xs font-medium text-[#71717A]">Produtos no catálogo</p>
+                  <p className="mt-2 font-mono text-2xl font-bold text-[#111113] tabular-nums">
+                    {metrics?.productsCount || products.length}
+                  </p>
+                  <p className="mt-1 text-[11px] text-[#8C6D32]">
+                    Tabela Salão -{Math.round(settings.professionalDiscountRate * 100)}%
+                  </p>
+                </div>
+              </div>
+
+              {/* Commercial Settings Form */}
+              <form
+                onSubmit={handleSaveSettings}
+                className="rounded-xl border border-[#E6E3DD] bg-white p-6"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#F2F0EC] pb-4">
+                  <div>
+                    <h2 className="text-base font-semibold text-[#111113]">
+                      Regras comerciais da loja
+                    </h2>
+                    <p className="mt-0.5 text-xs text-[#71717A]">
+                      Alterações atualizam imediatamente o catálogo e o cálculo do checkout InfinitePay.
+                    </p>
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={savingKey === 'settings'}
+                    className="rounded-lg bg-[#111113] px-4 py-2 text-xs font-semibold text-white hover:bg-[#27272A] disabled:opacity-60 whitespace-nowrap"
+                  >
+                    {savingKey === 'settings' ? 'Salvando...' : 'Salvar regras'}
+                  </button>
+                </div>
+
+                <div className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-3">
+                  <div>
+                    <label
+                      htmlFor="set-pro-disc"
+                      className="block text-xs font-medium text-[#3F3F46]"
+                    >
+                      Desconto Salão Profissional (%)
+                    </label>
+                    <input
+                      id="set-pro-disc"
+                      type="number"
+                      min={0}
+                      max={60}
+                      step={1}
+                      value={proDiscountInput}
+                      onChange={(e) => setProDiscountInput(e.target.value)}
+                      className="mt-1.5 w-full rounded-lg border border-[#D9D5CD] px-3 py-2 font-mono text-sm tabular-nums focus:border-[#111113] focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="set-pix-disc"
+                      className="block text-xs font-medium text-[#3F3F46]"
+                    >
+                      Desconto no Pix InfinitePay (%)
+                    </label>
+                    <input
+                      id="set-pix-disc"
+                      type="number"
+                      min={0}
+                      max={25}
+                      step={1}
+                      value={pixDiscountInput}
+                      onChange={(e) => setPixDiscountInput(e.target.value)}
+                      className="mt-1.5 w-full rounded-lg border border-[#D9D5CD] px-3 py-2 font-mono text-sm tabular-nums focus:border-[#111113] focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="set-free-ship"
+                      className="block text-xs font-medium text-[#3F3F46]"
+                    >
+                      Frete grátis a partir de (R$)
+                    </label>
+                    <input
+                      id="set-free-ship"
+                      type="text"
+                      value={freeShipInput}
+                      onChange={(e) => setFreeShipInput(e.target.value)}
+                      className="mt-1.5 w-full rounded-lg border border-[#D9D5CD] px-3 py-2 font-mono text-sm tabular-nums focus:border-[#111113] focus:outline-none"
+                    />
+                  </div>
+                </div>
+              </form>
+            </div>
+          )}
+
+          {/* TAB: ORDERS */}
+          {activeTab === 'orders' && (
+            <div className="space-y-5">
+              <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+                <div className="flex flex-wrap gap-1 rounded-lg bg-[#F2F0EC] p-1">
+                  {(
+                    [
+                      { id: 'all', label: 'Todos' },
+                      { id: 'paid', label: 'Pagos' },
+                      { id: 'pending_payment', label: 'Pendentes' },
+                      { id: 'shipped', label: 'Enviados' },
+                      { id: 'cancelled', label: 'Cancelados' },
+                    ] as const
+                  ).map((f) => (
+                    <button
+                      key={f.id}
+                      type="button"
+                      onClick={() => setOrderFilter(f.id)}
+                      className={`rounded-md px-3 py-1.5 text-xs font-semibold whitespace-nowrap ${
+                        orderFilter === f.id
+                          ? 'bg-white text-[#111113] shadow-sm'
+                          : 'text-[#52525B] hover:text-[#111113]'
+                      }`}
+                    >
+                      {f.label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="relative w-full sm:w-64">
+                  <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-[#71717A]" />
+                  <input
+                    type="search"
+                    value={orderSearch}
+                    onChange={(e) => setOrderSearch(e.target.value)}
+                    placeholder="Buscar pedido, cliente ou tel..."
+                    className="h-9 w-full rounded-lg border border-[#E6E3DD] bg-white pl-9 pr-3 text-xs focus:border-[#111113] focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div className="overflow-x-auto rounded-xl border border-[#E6E3DD] bg-white">
+                {filteredOrders.length === 0 ? (
+                  <div className="p-10 text-center">
+                    <p className="text-sm font-semibold text-[#111113]">
+                      Nenhum pedido encontrado
+                    </p>
+                    <p className="mt-1 text-xs text-[#71717A]">
+                      Pedidos finalizados no checkout InfinitePay aparecerão aqui em tempo real.
+                    </p>
+                  </div>
+                ) : (
+                  <table className="w-full border-collapse text-left text-xs">
+                    <thead>
+                      <tr className="border-b border-[#E6E3DD] bg-[#FAF9F7] text-[#52525B]">
+                        <th className="px-4 py-3 font-semibold">Pedido</th>
+                        <th className="px-4 py-3 font-semibold">Cliente</th>
+                        <th className="px-4 py-3 font-semibold">Pagamento</th>
+                        <th className="px-4 py-3 text-right font-semibold">Total</th>
+                        <th className="px-4 py-3 font-semibold">Status & Rastreio</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#F2F0EC]">
+                      {filteredOrders.map((order) => (
+                        <tr key={order.orderNsu} className="hover:bg-[#FAF9F7]">
+                          <td className="px-4 py-3.5 align-top">
+                            <span className="font-mono font-bold text-[#111113] tabular-nums">
+                              {order.orderNsu}
+                            </span>
+                            <p className="mt-0.5 text-[11px] text-[#71717A]">
+                              {order.items.length} item(ns) · {order.address.city}/{order.address.state}
+                            </p>
+                          </td>
+                          <td className="px-4 py-3.5 align-top">
+                            <p className="font-semibold text-[#111113]">{order.customerName}</p>
+                            <p className="mt-0.5 font-mono text-[11px] text-[#71717A] tabular-nums">
+                              +55 {order.phone} ·{' '}
+                              {order.accountType === 'professional' ? 'Salão Pro' : 'CPF'}
+                            </p>
+                          </td>
+                          <td className="px-4 py-3.5 align-top text-[#52525B]">
+                            {order.paymentMethod === 'pix'
+                              ? 'Pix InfinitePay'
+                              : `Cartão ${order.installments}x`}
+                            <p className="mt-0.5 text-[11px] text-[#71717A]">
+                              {order.mode === 'live' ? 'Produção' : 'Simulação'}
+                            </p>
+                          </td>
+                          <td className="px-4 py-3.5 text-right align-top font-mono font-bold text-[#111113] tabular-nums">
+                            {formatBRL(order.totalCents)}
+                          </td>
+                          <td className="px-4 py-3.5 align-top">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <input
+                                type="text"
+                                placeholder="Código rastreio"
+                                value={trackingDrafts[order.orderNsu] ?? order.trackingCode ?? ''}
+                                onChange={(e) =>
+                                  setTrackingDrafts((prev) => ({
+                                    ...prev,
+                                    [order.orderNsu]: e.target.value,
+                                  }))
+                                }
+                                className="h-8 w-36 rounded-md border border-[#D9D5CD] px-2 font-mono text-[11px] focus:border-[#111113] focus:outline-none"
+                              />
+                              <select
+                                aria-label={`Status do pedido ${order.orderNsu}`}
+                                value={order.status}
+                                disabled={savingKey === order.orderNsu}
+                                onChange={(e) =>
+                                  void handleUpdateOrder(
+                                    order.orderNsu,
+                                    e.target.value as OrderRecord['status'],
+                                    trackingDrafts[order.orderNsu] ?? order.trackingCode
+                                  )
+                                }
+                                className="h-8 rounded-md border border-[#D9D5CD] bg-white px-2 text-xs font-medium text-[#111113]"
+                              >
+                                <option value="pending_payment">Aguardando Pagamento</option>
+                                <option value="paid">Pago</option>
+                                <option value="shipped">Enviado (+WhatsApp)</option>
+                                <option value="cancelled">Cancelado</option>
+                              </select>
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* TAB: CATALOG */}
+          {activeTab === 'catalog' && (
+            <div className="space-y-6">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h2 className="text-base font-semibold text-[#111113]">
+                    Catálogo, Preços e Estoque
+                  </h2>
+                  <p className="text-xs text-[#71717A]">
+                    Edite preços base (Consumidor) — a tabela Salão Pro (-
+                    {Math.round(settings.professionalDiscountRate * 100)}%) recalcula automaticamente.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowNewProductForm((v) => !v)}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#111113] px-4 text-xs font-semibold text-white hover:bg-[#27272A] whitespace-nowrap"
+                >
+                  <Plus className="h-4 w-4" />
+                  Novo produto
+                </button>
+              </div>
+
+              {showNewProductForm && (
+                <form
+                  onSubmit={handleCreateProduct}
+                  className="rounded-xl border border-[#D8C7A4] bg-white p-5"
+                >
+                  <h3 className="text-sm font-semibold text-[#111113]">
+                    Cadastrar novo produto K'enzza
+                  </h3>
+                  <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-3">
+                    <input
+                      type="text"
+                      required
+                      placeholder="Nome do produto (ex: Máscara Detox 500g)"
+                      value={newProdName}
+                      onChange={(e) => setNewProdName(e.target.value)}
+                      className="rounded-lg border border-[#D9D5CD] px-3 py-2 text-xs focus:border-[#111113] focus:outline-none sm:col-span-2"
+                    />
+                    <select
+                      value={newProdCategory}
+                      onChange={(e) => setNewProdCategory(e.target.value as ProductCategory)}
+                      className="rounded-lg border border-[#D9D5CD] bg-white px-3 py-2 text-xs focus:border-[#111113] focus:outline-none"
+                    >
+                      <option value="tratamentos">Tratamentos</option>
+                      <option value="coloracao">Coloração KColor</option>
+                      <option value="ecotherapy">Ecotherapy</option>
+                      <option value="finalizadores">Finalizadores</option>
+                    </select>
+                    <input
+                      type="text"
+                      placeholder="Linha (ex: Engenharia Capilar)"
+                      value={newProdLine}
+                      onChange={(e) => setNewProdLine(e.target.value)}
+                      className="rounded-lg border border-[#D9D5CD] px-3 py-2 text-xs focus:border-[#111113] focus:outline-none"
+                    />
+                    <input
+                      type="text"
+                      placeholder="Apresentação (ex: 500 ml)"
+                      value={newProdVariantLabel}
+                      onChange={(e) => setNewProdVariantLabel(e.target.value)}
+                      className="rounded-lg border border-[#D9D5CD] px-3 py-2 text-xs focus:border-[#111113] focus:outline-none"
+                    />
+                    <input
+                      type="text"
+                      required
+                      placeholder="Preço R$ (ex: 89.90)"
+                      value={newProdPriceReais}
+                      onChange={(e) => setNewProdPriceReais(e.target.value)}
+                      className="rounded-lg border border-[#D9D5CD] px-3 py-2 font-mono text-xs tabular-nums focus:border-[#111113] focus:outline-none"
+                    />
+                    <input
+                      type="text"
+                      placeholder="SKU opcional (ex: KNZ-DTX-500)"
+                      value={newProdSku}
+                      onChange={(e) => setNewProdSku(e.target.value)}
+                      className="rounded-lg border border-[#D9D5CD] px-3 py-2 font-mono text-xs focus:border-[#111113] focus:outline-none"
+                    />
+                    <input
+                      type="text"
+                      placeholder="Descrição curta do produto"
+                      value={newProdDesc}
+                      onChange={(e) => setNewProdDesc(e.target.value)}
+                      className="rounded-lg border border-[#D9D5CD] px-3 py-2 text-xs focus:border-[#111113] focus:outline-none sm:col-span-2"
+                    />
+                  </div>
+                  <div className="mt-4 flex justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setShowNewProductForm(false)}
+                      className="rounded-lg border border-[#D9D5CD] px-4 py-2 text-xs font-medium text-[#52525B]"
+                    >
+                      Cancelar
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={savingKey === 'new-product'}
+                      className="rounded-lg bg-[#111113] px-4 py-2 text-xs font-semibold text-white"
+                    >
+                      {savingKey === 'new-product' ? 'Publicando...' : 'Publicar na loja'}
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              <div className="overflow-x-auto rounded-xl border border-[#E6E3DD] bg-white">
+                <table className="w-full border-collapse text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-[#E6E3DD] bg-[#FAF9F7] text-[#52525B]">
+                      <th className="px-4 py-3 font-semibold">Produto / Variação</th>
+                      <th className="px-4 py-3 font-semibold">SKU</th>
+                      <th className="px-4 py-3 font-semibold">Preço Base (R$)</th>
+                      <th className="px-4 py-3 text-right font-semibold">Salão Pro</th>
+                      <th className="px-4 py-3 font-semibold">Estoque</th>
+                      <th className="px-4 py-3 text-right font-semibold">Ação</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#F2F0EC]">
+                    {products.flatMap((product) =>
+                      product.variants.map((variant) => {
+                        const key = `${product.id}:${variant.id}`;
+                        const draftReais = Number((priceDrafts[key] || '0').replace(',', '.'));
+                        const proPreviewCents = Math.round(
+                          (Number.isFinite(draftReais) ? draftReais * 100 : variant.priceCents) *
+                            (1 - settings.professionalDiscountRate)
+                        );
+                        return (
+                          <tr key={key} className="hover:bg-[#FAF9F7]">
+                            <td className="px-4 py-3">
+                              <p className="font-semibold text-[#111113]">{product.name}</p>
+                              <p className="text-[11px] text-[#71717A]">{variant.label}</p>
+                            </td>
+                            <td className="px-4 py-3 font-mono text-[11px] text-[#52525B]">
+                              {variant.sku}
+                            </td>
+                            <td className="px-4 py-3">
+                              <input
+                                type="text"
+                                aria-label={`Preço de ${product.name} ${variant.label}`}
+                                value={priceDrafts[key] ?? (variant.priceCents / 100).toFixed(2)}
+                                onChange={(e) =>
+                                  setPriceDrafts((prev) => ({ ...prev, [key]: e.target.value }))
+                                }
+                                className="h-8 w-24 rounded-md border border-[#D9D5CD] px-2 font-mono text-xs tabular-nums focus:border-[#111113] focus:outline-none"
+                              />
+                            </td>
+                            <td className="px-4 py-3 text-right font-mono font-semibold text-[#8C6D32] tabular-nums">
+                              {formatBRL(proPreviewCents)}
+                            </td>
+                            <td className="px-4 py-3">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void handleSaveVariant(
+                                    product.id,
+                                    variant.id,
+                                    !variant.inStock
+                                  )
+                                }
+                                className={`inline-flex items-center gap-1 text-xs font-semibold ${
+                                  variant.inStock ? 'text-[#15803D]' : 'text-[#B91C1C]'
+                                }`}
+                              >
+                                {variant.inStock ? (
+                                  <>
+                                    <CheckCircle2 className="h-3.5 w-3.5" /> Em estoque
+                                  </>
+                                ) : (
+                                  <>
+                                    <XCircle className="h-3.5 w-3.5" /> Esgotado
+                                  </>
+                                )}
+                              </button>
+                            </td>
+                            <td className="px-4 py-3 text-right">
+                              <button
+                                type="button"
+                                disabled={savingKey === key}
+                                onClick={() =>
+                                  void handleSaveVariant(
+                                    product.id,
+                                    variant.id,
+                                    variant.inStock
+                                  )
+                                }
+                                className="rounded-md bg-[#111113] px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-[#27272A] disabled:opacity-50"
+                              >
+                                {savingKey === key ? '...' : 'Salvar'}
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {/* TAB: CUSTOMERS */}
+          {activeTab === 'customers' && (
+            <div className="overflow-x-auto rounded-xl border border-[#E6E3DD] bg-white">
+              {customers.length === 0 ? (
+                <div className="p-10 text-center">
+                  <p className="text-sm font-semibold text-[#111113]">
+                    Nenhum cliente autenticado ainda
+                  </p>
+                  <p className="mt-1 text-xs text-[#71717A]">
+                    Assim que um cliente entrar via código WhatsApp ou SMS, ele aparecerá aqui para gestão de tabela Salão Pro.
+                  </p>
+                </div>
+              ) : (
+                <table className="w-full border-collapse text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-[#E6E3DD] bg-[#FAF9F7] text-[#52525B]">
+                      <th className="px-4 py-3 font-semibold">Cliente</th>
+                      <th className="px-4 py-3 font-semibold">WhatsApp / Celular</th>
+                      <th className="px-4 py-3 font-semibold">CPF / CNPJ</th>
+                      <th className="px-4 py-3 text-right font-semibold">Pedidos</th>
+                      <th className="px-4 py-3 text-right font-semibold">Total Comprado</th>
+                      <th className="px-4 py-3 text-right font-semibold">Tabela</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#F2F0EC]">
+                    {customers.map((customer) => (
+                      <tr key={customer.phone} className="hover:bg-[#FAF9F7]">
+                        <td className="px-4 py-3 font-semibold text-[#111113]">
+                          {customer.name || 'Sem nome preenchido'}
+                        </td>
+                        <td className="px-4 py-3 font-mono text-[#52525B] tabular-nums">
+                          +55 {customer.formattedPhone}
+                        </td>
+                        <td className="px-4 py-3 font-mono text-[#52525B] tabular-nums">
+                          {customer.document || '—'}
+                        </td>
+                        <td className="px-4 py-3 text-right font-mono tabular-nums">
+                          {customer.ordersCount}
+                        </td>
+                        <td className="px-4 py-3 text-right font-mono font-semibold text-[#111113] tabular-nums">
+                          {formatBRL(customer.totalSpentCents)}
+                        </td>
+                        <td className="px-4 py-3 text-right">
+                          <button
+                            type="button"
+                            disabled={savingKey === customer.phone}
+                            onClick={() => void handleToggleCustomerType(customer)}
+                            className={`rounded-md border px-2.5 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                              customer.accountType === 'professional'
+                                ? 'border-[#8C6D32] bg-[#B8965A]/15 text-[#7A5C24]'
+                                : 'border-[#D9D5CD] bg-white text-[#52525B] hover:border-[#111113]'
+                            }`}
+                          >
+                            {customer.accountType === 'professional'
+                              ? 'Salão Pro (Ativo)'
+                              : 'Consumidor · Promover Pro'}
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </div>
+          )}
+
+          {/* TAB: INTEGRATIONS */}
+          {activeTab === 'integrations' && (
+            <div className="space-y-4">
+              <div className="rounded-xl border border-[#E6E3DD] bg-white divide-y divide-[#F2F0EC]">
+                {[
+                  {
+                    name: 'Senha do Admin (.env)',
+                    envKeys: 'ADMIN_PASSWORD',
+                    active: Boolean(integrations?.adminPasswordFromEnv),
+                    detail: integrations?.adminPasswordFromEnv
+                      ? 'Protegido via variável ADMIN_PASSWORD no servidor.'
+                      : 'Usando senha temporária de prévia — configure ADMIN_PASSWORD no .env.',
+                  },
+                  {
+                    name: 'InfinitePay Checkout Integrado',
+                    envKeys: 'INFINITEPAY_HANDLE · INFINITEPAY_API_KEY',
+                    active: Boolean(integrations?.infinitePayConfigured),
+                    detail: integrations?.infinitePayConfigured
+                      ? 'Gerando links reais em api.checkout.infinitepay.io/links.'
+                      : 'Modo simulação ativo até configurar INFINITEPAY_HANDLE no .env.',
+                  },
+                  {
+                    name: 'Evolution API (WhatsApp OTP + Rastreio)',
+                    envKeys: 'EVOLUTION_API_URL · EVOLUTION_INSTANCE_NAME · EVOLUTION_API_KEY',
+                    active: Boolean(integrations?.whatsappConfigured),
+                    detail: integrations?.whatsappConfigured
+                      ? 'Conectado à sua instância Evolution API v2.'
+                      : 'Modo prévia ativo até preencher as variáveis da Evolution API no .env.',
+                  },
+                  {
+                    name: 'Twilio SMS (Opcional)',
+                    envKeys: 'TWILIO_ACCOUNT_SID · TWILIO_AUTH_TOKEN · TWILIO_FROM_NUMBER',
+                    active: Boolean(integrations?.smsConfigured),
+                    detail: integrations?.smsConfigured
+                      ? 'Envio real de SMS habilitado.'
+                      : 'Opcional — usado apenas quando o cliente escolhe SMS no login.',
+                  },
+                ].map((item) => (
+                  <div
+                    key={item.name}
+                    className="flex flex-col justify-between gap-3 p-5 sm:flex-row sm:items-center"
+                  >
+                    <div>
+                      <p className="text-sm font-semibold text-[#111113]">{item.name}</p>
+                      <p className="mt-0.5 text-xs text-[#52525B]">{item.detail}</p>
+                      <p className="mt-1 font-mono text-[11px] text-[#71717A]">{item.envKeys}</p>
+                    </div>
+                    <span
+                      className={`inline-flex shrink-0 items-center gap-1.5 text-xs font-semibold ${
+                        item.active ? 'text-[#15803D]' : 'text-[#8C6D32]'
+                      }`}
+                    >
+                      {item.active ? (
+                        <>
+                          <CheckCircle2 className="h-4 w-4" /> Configurado (.env)
+                        </>
+                      ) : (
+                        <>
+                          <Truck className="h-4 w-4" /> Pendente no .env
+                        </>
+                      )}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </main>
+      </div>
+    </div>
+  );
+}

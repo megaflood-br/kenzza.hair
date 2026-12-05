@@ -74,7 +74,8 @@ export interface OrderRecord {
   totalCents: number;
   items: OrderItemRecord[];
   address: SavedAddress;
-  status: 'pending_payment' | 'paid' | 'cancelled';
+  status: 'pending_payment' | 'paid' | 'shipped' | 'cancelled';
+  trackingCode?: string;
   mode: 'live' | 'sandbox';
   checkoutUrl?: string;
   transactionNsu?: string;
@@ -82,10 +83,25 @@ export interface OrderRecord {
   paidAt?: string;
 }
 
+export interface StoreSettings {
+  professionalDiscountRate: number;
+  pixDiscountRate: number;
+  freeShippingThresholdCents: number;
+}
+
 export interface IntegrationStatus {
   infinitePayConfigured: boolean;
   whatsappConfigured: boolean;
+  whatsappProvider?: string;
   smsConfigured: boolean;
+  adminPasswordFromEnv?: boolean;
+}
+
+export interface AdminCustomerRecord extends UserProfile {
+  createdAt: string;
+  lastLoginAt: string;
+  ordersCount: number;
+  totalSpentCents: number;
 }
 
 export function maskBrPhone(value: string): string {

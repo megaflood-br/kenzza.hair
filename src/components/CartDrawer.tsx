@@ -2,16 +2,19 @@ import { ArrowRight, Minus, Plus, ShoppingBag, Trash2, Truck, X } from 'lucide-r
 import {
   FREE_SHIPPING_THRESHOLD_CENTS,
   PIX_DISCOUNT_RATE,
-  findCatalogVariant,
+  PRODUCTS,
+  PROFESSIONAL_DISCOUNT_RATE,
   formatBRL,
-  getUnitPriceCents,
   type AccountProfileType,
+  type Product,
 } from '../data/catalog';
-import type { CartItem } from '../types/store';
+import type { CartItem, StoreSettings } from '../types/store';
 
 interface CartDrawerProps {
   open: boolean;
   items: CartItem[];
+  products?: Product[];
+  settings?: StoreSettings;
   accountProfile: AccountProfileType;
   onClose: () => void;
   onUpdateQty: (productId: string, variantId: string, delta: number) => void;
@@ -22,6 +25,8 @@ interface CartDrawerProps {
 export function CartDrawer({
   open,
   items,
+  products = PRODUCTS,
+  settings,
   accountProfile,
   onClose,
   onUpdateQty,
@@ -30,15 +35,24 @@ export function CartDrawer({
 }: CartDrawerProps) {
   if (!open) return null;
 
+  const proDiscountRate = settings?.professionalDiscountRate ?? PROFESSIONAL_DISCOUNT_RATE;
+  const pixDiscountRate = settings?.pixDiscountRate ?? PIX_DISCOUNT_RATE;
+  const freeThresholdCents =
+    settings?.freeShippingThresholdCents ?? FREE_SHIPPING_THRESHOLD_CENTS;
+
   const resolved = items
     .map((item) => {
-      const found = findCatalogVariant(item.productId, item.variantId);
-      if (!found) return null;
-      const unitPriceCents = getUnitPriceCents(found.variant.priceCents, accountProfile);
+      const product = products.find((p) => p.id === item.productId);
+      const variant = product?.variants.find((v) => v.id === item.variantId);
+      if (!product || !variant) return null;
+      const unitPriceCents =
+        accountProfile === 'professional'
+          ? Math.round(variant.priceCents * (1 - proDiscountRate))
+          : variant.priceCents;
       return {
         ...item,
-        product: found.product,
-        variant: found.variant,
+        product,
+        variant,
         unitPriceCents,
         lineTotalCents: unitPriceCents * item.quantity,
       };
@@ -46,15 +60,12 @@ export function CartDrawer({
     .filter((x): x is NonNullable<typeof x> => x !== null);
 
   const subtotalCents = resolved.reduce((sum, item) => sum + item.lineTotalCents, 0);
-  const pixTotalCents = Math.round(subtotalCents * (1 - PIX_DISCOUNT_RATE));
-  const remainingForFreeShipping = Math.max(
-    0,
-    FREE_SHIPPING_THRESHOLD_CENTS - subtotalCents
-  );
-  const freeShippingProgress = Math.min(
-    100,
-    Math.round((subtotalCents / FREE_SHIPPING_THRESHOLD_CENTS) * 100)
-  );
+  const pixTotalCents = Math.round(subtotalCents * (1 - pixDiscountRate));
+  const remainingForFreeShipping = Math.max(0, freeThresholdCents - subtotalCents);
+  const freeShippingProgress =
+    freeThresholdCents <= 0
+      ? 100
+      : Math.min(100, Math.round((subtotalCents / freeThresholdCents) * 100));
 
   return (
     <div

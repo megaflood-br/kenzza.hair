@@ -16,10 +16,11 @@ import {
   FREE_SHIPPING_THRESHOLD_CENTS,
   MAX_INSTALLMENTS,
   PIX_DISCOUNT_RATE,
-  findCatalogVariant,
+  PRODUCTS,
+  PROFESSIONAL_DISCOUNT_RATE,
   formatBRL,
-  getUnitPriceCents,
   type AccountProfileType,
+  type Product,
 } from '../data/catalog';
 import {
   maskCep,
@@ -27,12 +28,15 @@ import {
   type CartItem,
   type CepLookupResult,
   type OrderRecord,
+  type StoreSettings,
   type UserProfile,
 } from '../types/store';
 import { OtpAuthPanel } from './OtpAuthPanel';
 
 interface ExpressCheckoutProps {
   items: CartItem[];
+  products?: Product[];
+  settings?: StoreSettings;
   authToken: string | null;
   user: UserProfile | null;
   accountProfile: AccountProfileType;
@@ -44,6 +48,8 @@ interface ExpressCheckoutProps {
 
 export function ExpressCheckout({
   items,
+  products = PRODUCTS,
+  settings,
   authToken,
   user,
   accountProfile,
@@ -52,6 +58,11 @@ export function ExpressCheckout({
   onBackToStore,
   onOrderPaid,
 }: ExpressCheckoutProps) {
+  const proDiscountRate = settings?.professionalDiscountRate ?? PROFESSIONAL_DISCOUNT_RATE;
+  const pixDiscountRate = settings?.pixDiscountRate ?? PIX_DISCOUNT_RATE;
+  const freeThresholdCents =
+    settings?.freeShippingThresholdCents ?? FREE_SHIPPING_THRESHOLD_CENTS;
+
   const [customerName, setCustomerName] = useState(user?.name || '');
   const [customerDocument, setCustomerDocument] = useState(
     user?.document ? maskCpfCnpj(user.document) : ''
@@ -87,13 +98,17 @@ export function ExpressCheckout({
 
   const resolvedItems = items
     .map((item) => {
-      const found = findCatalogVariant(item.productId, item.variantId);
-      if (!found) return null;
-      const unitPriceCents = getUnitPriceCents(found.variant.priceCents, accountProfile);
+      const product = products.find((p) => p.id === item.productId);
+      const variant = product?.variants.find((v) => v.id === item.variantId);
+      if (!product || !variant) return null;
+      const unitPriceCents =
+        accountProfile === 'professional'
+          ? Math.round(variant.priceCents * (1 - proDiscountRate))
+          : variant.priceCents;
       return {
         ...item,
-        product: found.product,
-        variant: found.variant,
+        product,
+        variant,
         unitPriceCents,
         lineTotalCents: unitPriceCents * item.quantity,
       };
@@ -101,7 +116,7 @@ export function ExpressCheckout({
     .filter((x): x is NonNullable<typeof x> => x !== null);
 
   const subtotalCents = resolvedItems.reduce((sum, i) => sum + i.lineTotalCents, 0);
-  const qualifiesFree = subtotalCents >= FREE_SHIPPING_THRESHOLD_CENTS;
+  const qualifiesFree = subtotalCents >= freeThresholdCents;
 
   const activeShippingCents = shippingQuote
     ? shippingMethod === 'free' && shippingQuote.free.available
@@ -116,7 +131,7 @@ export function ExpressCheckout({
     : 1890;
 
   const pixDiscountCents =
-    paymentMethod === 'pix' ? Math.round(subtotalCents * PIX_DISCOUNT_RATE) : 0;
+    paymentMethod === 'pix' ? Math.round(subtotalCents * pixDiscountRate) : 0;
   const finalTotalCents = Math.max(
     100,
     subtotalCents - pixDiscountCents + activeShippingCents

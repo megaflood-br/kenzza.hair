@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ArrowRight,
   Check,
@@ -10,22 +10,24 @@ import {
   X,
 } from 'lucide-react';
 import {
+  FREE_SHIPPING_THRESHOLD_CENTS,
   MAX_INSTALLMENTS,
   PIX_DISCOUNT_RATE,
   PRODUCTS,
+  PROFESSIONAL_DISCOUNT_RATE,
   formatBRL,
-  getUnitPriceCents,
   type AccountProfileType,
   type Product,
   type ProductCategory,
 } from './data/catalog';
+import { AdminPanel } from './components/AdminPanel';
 import { CartDrawer } from './components/CartDrawer';
 import { ExpressCheckout } from './components/ExpressCheckout';
 import { OrdersDrawer } from './components/OrdersDrawer';
 import { OtpAuthPanel } from './components/OtpAuthPanel';
 import { ProductDetailModal } from './components/ProductDetailModal';
 import { ProductMedia } from './components/ProductMedia';
-import type { CartItem, OrderRecord, UserProfile } from './types/store';
+import type { CartItem, OrderRecord, StoreSettings, UserProfile } from './types/store';
 
 const HERO_IMAGE = '/src/assets/images/hero_kenzza_salon_1796348734133.jpg';
 
@@ -38,7 +40,16 @@ const CATEGORIES: Array<{ id: 'all' | ProductCategory; label: string }> = [
 ];
 
 export default function App() {
-  const [view, setView] = useState<'store' | 'checkout'>('store');
+  const [view, setView] = useState<'store' | 'checkout' | 'admin'>(() =>
+    window.location.pathname.startsWith('/admin') ? 'admin' : 'store'
+  );
+  const [catalogProducts, setCatalogProducts] = useState<Product[]>(PRODUCTS);
+  const [storeSettings, setStoreSettings] = useState<StoreSettings>({
+    professionalDiscountRate: PROFESSIONAL_DISCOUNT_RATE,
+    pixDiscountRate: PIX_DISCOUNT_RATE,
+    freeShippingThresholdCents: FREE_SHIPPING_THRESHOLD_CENTS,
+  });
+
   const [showAnnouncement, setShowAnnouncement] = useState(true);
   const [activeCategory, setActiveCategory] = useState<'all' | ProductCategory>('all');
   const [searchQuery, setSearchQuery] = useState('');
@@ -61,6 +72,40 @@ export default function App() {
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [heroImgError, setHeroImgError] = useState(false);
 
+  const fetchLiveCatalog = useCallback(async () => {
+    try {
+      const resp = await fetch('/api/catalog');
+      if (resp.ok) {
+        const data = await resp.json();
+        if (Array.isArray(data.products)) setCatalogProducts(data.products);
+        if (data.settings) setStoreSettings(data.settings);
+      }
+    } catch {
+      // Keep initial fallback catalog
+    }
+  }, []);
+
+  useEffect(() => {
+    void fetchLiveCatalog();
+  }, [fetchLiveCatalog]);
+
+  useEffect(() => {
+    function handlePopState() {
+      setView(window.location.pathname.startsWith('/admin') ? 'admin' : 'store');
+    }
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
+
+  function navigateView(nextView: 'store' | 'checkout' | 'admin') {
+    setView(nextView);
+    const targetPath = nextView === 'admin' ? '/admin' : '/';
+    if (window.location.pathname !== targetPath) {
+      window.history.pushState({}, '', targetPath);
+    }
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
   const totalCartItems = useMemo(
     () => cart.reduce((sum, item) => sum + item.quantity, 0),
     [cart]
@@ -68,7 +113,7 @@ export default function App() {
 
   const filteredProducts = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return PRODUCTS.filter((product) => {
+    return catalogProducts.filter((product) => {
       const matchesCategory =
         activeCategory === 'all' || product.category === activeCategory;
       if (!matchesCategory) return false;
@@ -80,7 +125,7 @@ export default function App() {
         product.categoryLabel.toLowerCase().includes(q)
       );
     });
-  }, [activeCategory, searchQuery]);
+  }, [activeCategory, catalogProducts, searchQuery]);
 
   function showToast(message: string) {
     setToastMessage(message);
@@ -185,6 +230,18 @@ export default function App() {
     }, 40);
   }
 
+  if (view === 'admin') {
+    return (
+      <AdminPanel
+        onBackToStore={() => navigateView('store')}
+        onCatalogMutated={() => void fetchLiveCatalog()}
+      />
+    );
+  }
+
+  const proDiscountPercent = Math.round(storeSettings.professionalDiscountRate * 100);
+  const pixDiscountPercent = Math.round(storeSettings.pixDiscountRate * 100);
+
   return (
     <div className="min-h-screen bg-[#FAF9F7] text-[#111113]">
       {/* Slim Dismissible Announcement Bar (<= 36px) */}
@@ -192,8 +249,9 @@ export default function App() {
         <div className="bg-[#111113] text-[#FAF9F7]">
           <div className="mx-auto flex h-9 max-w-[1440px] items-center justify-between px-4 text-xs sm:px-8">
             <span className="w-6 shrink-0" aria-hidden="true" />
-            <p className="truncate text-center font-medium tracking-wide">
-              Frete grátis acima de R$ 299 · 5% OFF no Pix ou até 12x via InfinitePay
+            <p className="truncate text-center font-medium tracking-wide tabular-nums">
+              Frete grátis acima de {formatBRL(storeSettings.freeShippingThresholdCents)} ·{' '}
+              {pixDiscountPercent}% OFF no Pix ou até 12x via InfinitePay
             </p>
             <button
               type="button"
@@ -290,12 +348,14 @@ export default function App() {
         <main>
           <ExpressCheckout
             items={cart}
+            products={catalogProducts}
+            settings={storeSettings}
             authToken={authToken}
             user={user}
             accountProfile={accountProfile}
             onAuthenticated={handleAuthenticated}
             onChangeProfile={setAccountProfile}
-            onBackToStore={() => setView('store')}
+            onBackToStore={() => navigateView('store')}
             onOrderPaid={handleOrderPaid}
           />
         </main>
@@ -415,7 +475,7 @@ export default function App() {
                         : 'text-[#52525B] hover:text-[#111113]'
                     }`}
                   >
-                    Salão / Profissional (-25%)
+                    Salão / Profissional (-{proDiscountPercent}%)
                   </button>
                 </div>
               </div>
@@ -477,12 +537,15 @@ export default function App() {
               <div className="mt-8 grid grid-cols-1 gap-7 sm:grid-cols-2 lg:grid-cols-3">
                 {filteredProducts.map((product) => {
                   const defaultVariant = product.variants[0];
-                  const unitPriceCents = getUnitPriceCents(
-                    defaultVariant.priceCents,
-                    accountProfile
-                  );
+                  const unitPriceCents =
+                    accountProfile === 'professional'
+                      ? Math.round(
+                          defaultVariant.priceCents *
+                            (1 - storeSettings.professionalDiscountRate)
+                        )
+                      : defaultVariant.priceCents;
                   const pixPriceCents = Math.round(
-                    unitPriceCents * (1 - PIX_DISCOUNT_RATE)
+                    unitPriceCents * (1 - storeSettings.pixDiscountRate)
                   );
                   const installmentCents = Math.round(
                     unitPriceCents / MAX_INSTALLMENTS
@@ -676,6 +739,14 @@ export default function App() {
             >
               Acompanhar Pedido
             </button>
+            <span aria-hidden="true">·</span>
+            <button
+              type="button"
+              onClick={() => navigateView('admin')}
+              className="font-medium text-[#71717A] hover:text-[#111113] hover:underline"
+            >
+              Painel Admin
+            </button>
           </div>
         </div>
       </footer>
@@ -713,6 +784,7 @@ export default function App() {
       {selectedProduct && (
         <ProductDetailModal
           product={selectedProduct}
+          settings={storeSettings}
           accountProfile={accountProfile}
           onClose={() => setSelectedProduct(null)}
           onAddToCart={addToCart}
@@ -724,14 +796,15 @@ export default function App() {
       <CartDrawer
         open={cartOpen}
         items={cart}
+        products={catalogProducts}
+        settings={storeSettings}
         accountProfile={accountProfile}
         onClose={() => setCartOpen(false)}
         onUpdateQty={updateCartQty}
         onRemoveItem={removeCartItem}
         onProceedCheckout={() => {
           setCartOpen(false);
-          setView('checkout');
-          window.scrollTo({ top: 0, behavior: 'smooth' });
+          navigateView('checkout');
         }}
       />
 

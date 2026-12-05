@@ -3,15 +3,17 @@ import { Check, CreditCard, ShieldCheck, ShoppingBag, X, Zap } from 'lucide-reac
 import {
   MAX_INSTALLMENTS,
   PIX_DISCOUNT_RATE,
+  PROFESSIONAL_DISCOUNT_RATE,
   formatBRL,
-  getUnitPriceCents,
   type AccountProfileType,
   type Product,
 } from '../data/catalog';
+import type { StoreSettings } from '../types/store';
 import { ProductMedia } from './ProductMedia';
 
 interface ProductDetailModalProps {
   product: Product;
+  settings?: StoreSettings;
   accountProfile: AccountProfileType;
   onClose: () => void;
   onAddToCart: (productId: string, variantId: string, quantity: number) => void;
@@ -20,18 +22,24 @@ interface ProductDetailModalProps {
 
 export function ProductDetailModal({
   product,
+  settings,
   accountProfile,
   onClose,
   onAddToCart,
   onBuyNow,
 }: ProductDetailModalProps) {
+  const proDiscountRate = settings?.professionalDiscountRate ?? PROFESSIONAL_DISCOUNT_RATE;
+  const pixDiscountRate = settings?.pixDiscountRate ?? PIX_DISCOUNT_RATE;
   const [selectedVariantId, setSelectedVariantId] = useState(product.variants[0].id);
   const [quantity, setQuantity] = useState(1);
 
   const selectedVariant =
     product.variants.find((v) => v.id === selectedVariantId) || product.variants[0];
-  const unitPriceCents = getUnitPriceCents(selectedVariant.priceCents, accountProfile);
-  const pixPriceCents = Math.round(unitPriceCents * (1 - PIX_DISCOUNT_RATE));
+  const unitPriceCents =
+    accountProfile === 'professional'
+      ? Math.round(selectedVariant.priceCents * (1 - proDiscountRate))
+      : selectedVariant.priceCents;
+  const pixPriceCents = Math.round(unitPriceCents * (1 - pixDiscountRate));
   const installmentCents = Math.round(unitPriceCents / MAX_INSTALLMENTS);
 
   return (
@@ -127,7 +135,10 @@ export function ProductDetailModal({
                 <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                   {product.variants.map((variant) => {
                     const isSelected = variant.id === selectedVariant.id;
-                    const vPrice = getUnitPriceCents(variant.priceCents, accountProfile);
+                    const vPrice =
+                      accountProfile === 'professional'
+                        ? Math.round(variant.priceCents * (1 - proDiscountRate))
+                        : variant.priceCents;
                     return (
                       <button
                         key={variant.id}
