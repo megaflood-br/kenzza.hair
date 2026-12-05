@@ -1,0 +1,761 @@
+import { useEffect, useMemo, useState } from 'react';
+import {
+  ArrowRight,
+  Check,
+  CreditCard,
+  MessageCircle,
+  Search,
+  ShieldCheck,
+  ShoppingBag,
+  X,
+} from 'lucide-react';
+import {
+  MAX_INSTALLMENTS,
+  PIX_DISCOUNT_RATE,
+  PRODUCTS,
+  formatBRL,
+  getUnitPriceCents,
+  type AccountProfileType,
+  type Product,
+  type ProductCategory,
+} from './data/catalog';
+import { CartDrawer } from './components/CartDrawer';
+import { ExpressCheckout } from './components/ExpressCheckout';
+import { OrdersDrawer } from './components/OrdersDrawer';
+import { OtpAuthPanel } from './components/OtpAuthPanel';
+import { ProductDetailModal } from './components/ProductDetailModal';
+import { ProductMedia } from './components/ProductMedia';
+import type { CartItem, OrderRecord, UserProfile } from './types/store';
+
+const HERO_IMAGE = '/src/assets/images/hero_kenzza_salon_1796348734133.jpg';
+
+const CATEGORIES: Array<{ id: 'all' | ProductCategory; label: string }> = [
+  { id: 'all', label: 'Todos' },
+  { id: 'tratamentos', label: 'Tratamentos' },
+  { id: 'coloracao', label: 'Coloração KColor' },
+  { id: 'ecotherapy', label: 'Ecotherapy' },
+  { id: 'finalizadores', label: 'Finalizadores' },
+];
+
+export default function App() {
+  const [view, setView] = useState<'store' | 'checkout'>('store');
+  const [showAnnouncement, setShowAnnouncement] = useState(true);
+  const [activeCategory, setActiveCategory] = useState<'all' | ProductCategory>('all');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [accountProfile, setAccountProfile] = useState<AccountProfileType>('consumer');
+
+  // Auth held strictly in React memory (never localStorage)
+  const [authToken, setAuthToken] = useState<string | null>(null);
+  const [user, setUser] = useState<UserProfile | null>(null);
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+
+  // Shopping bag, PDP modal, orders drawer
+  const [cart, setCart] = useState<CartItem[]>([
+    { productId: 'all-impact-spell', variantId: 'all-impact-300ml', quantity: 1 },
+  ]);
+  const [cartOpen, setCartOpen] = useState(false);
+  const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
+  const [ordersOpen, setOrdersOpen] = useState(false);
+  const [orders, setOrders] = useState<OrderRecord[]>([]);
+  const [ordersLoading, setOrdersLoading] = useState(false);
+  const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [heroImgError, setHeroImgError] = useState(false);
+
+  const totalCartItems = useMemo(
+    () => cart.reduce((sum, item) => sum + item.quantity, 0),
+    [cart]
+  );
+
+  const filteredProducts = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return PRODUCTS.filter((product) => {
+      const matchesCategory =
+        activeCategory === 'all' || product.category === activeCategory;
+      if (!matchesCategory) return false;
+      if (!q) return true;
+      return (
+        product.name.toLowerCase().includes(q) ||
+        product.line.toLowerCase().includes(q) ||
+        product.shortDescription.toLowerCase().includes(q) ||
+        product.categoryLabel.toLowerCase().includes(q)
+      );
+    });
+  }, [activeCategory, searchQuery]);
+
+  function showToast(message: string) {
+    setToastMessage(message);
+    window.setTimeout(() => {
+      setToastMessage((prev) => (prev === message ? null : prev));
+    }, 2800);
+  }
+
+  async function loadUserOrders(token: string) {
+    setOrdersLoading(true);
+    try {
+      const resp = await fetch('/api/orders', {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (resp.ok) {
+        const data = await resp.json();
+        setOrders(Array.isArray(data.orders) ? data.orders : []);
+      }
+    } finally {
+      setOrdersLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    if (ordersOpen && authToken) {
+      void loadUserOrders(authToken);
+    }
+  }, [ordersOpen, authToken]);
+
+  function handleAuthenticated(token: string, nextUser: UserProfile) {
+    setAuthToken(token);
+    setUser(nextUser);
+    setAccountProfile(nextUser.accountType);
+    setAuthModalOpen(false);
+    showToast(`Acesso confirmado em +55 ${nextUser.formattedPhone}`);
+    void loadUserOrders(token);
+  }
+
+  function handleSignOut() {
+    setAuthToken(null);
+    setUser(null);
+    setOrders([]);
+    setOrdersOpen(false);
+    showToast('Você saiu da sua conta.');
+  }
+
+  function addToCart(productId: string, variantId: string, quantity = 1) {
+    setCart((prev) => {
+      const existing = prev.find(
+        (item) => item.productId === productId && item.variantId === variantId
+      );
+      if (existing) {
+        return prev.map((item) =>
+          item.productId === productId && item.variantId === variantId
+            ? { ...item, quantity: Math.min(20, item.quantity + quantity) }
+            : item
+        );
+      }
+      return [...prev, { productId, variantId, quantity }];
+    });
+    showToast('Produto adicionado à sacola.');
+  }
+
+  function updateCartQty(productId: string, variantId: string, delta: number) {
+    setCart((prev) =>
+      prev
+        .map((item) =>
+          item.productId === productId && item.variantId === variantId
+            ? { ...item, quantity: item.quantity + delta }
+            : item
+        )
+        .filter((item) => item.quantity > 0)
+    );
+  }
+
+  function removeCartItem(productId: string, variantId: string) {
+    setCart((prev) =>
+      prev.filter(
+        (item) => !(item.productId === productId && item.variantId === variantId)
+      )
+    );
+  }
+
+  function handleBuyNow(productId: string, variantId: string, quantity = 1) {
+    addToCart(productId, variantId, quantity);
+    setSelectedProduct(null);
+    setCartOpen(false);
+    setView('checkout');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
+  function handleOrderPaid(order: OrderRecord) {
+    setCart([]);
+    setOrders((prev) => [order, ...prev.filter((o) => o.orderNsu !== order.orderNsu)]);
+  }
+
+  function navigateToCategory(cat: 'all' | ProductCategory) {
+    setView('store');
+    setActiveCategory(cat);
+    window.setTimeout(() => {
+      document.getElementById('catalogo')?.scrollIntoView({ behavior: 'smooth' });
+    }, 40);
+  }
+
+  return (
+    <div className="min-h-screen bg-[#FAF9F7] text-[#111113]">
+      {/* Slim Dismissible Announcement Bar (<= 36px) */}
+      {showAnnouncement && (
+        <div className="bg-[#111113] text-[#FAF9F7]">
+          <div className="mx-auto flex h-9 max-w-[1440px] items-center justify-between px-4 text-xs sm:px-8">
+            <span className="w-6 shrink-0" aria-hidden="true" />
+            <p className="truncate text-center font-medium tracking-wide">
+              Frete grátis acima de R$ 299 · 5% OFF no Pix ou até 12x via InfinitePay
+            </p>
+            <button
+              type="button"
+              onClick={() => setShowAnnouncement(false)}
+              aria-label="Dispensar aviso"
+              className="flex h-6 w-6 shrink-0 items-center justify-center text-[#A1A1AA] transition-colors hover:text-white"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Strict 3-Zone Top Bar Contract */}
+      <header className="sticky top-0 z-40 border-b border-[#E6E3DD] bg-[#FAF9F7]/95 backdrop-blur-sm">
+        <div className="mx-auto flex h-16 max-w-[1440px] items-center justify-between gap-8 px-4 sm:px-8">
+          {/* Zone 1: Single text element Brand Wordmark */}
+          <button
+            type="button"
+            onClick={() => {
+              setView('store');
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
+            className="font-display text-2xl font-bold tracking-tight text-[#111113] whitespace-nowrap shrink-0"
+          >
+            K'enzza
+          </button>
+
+          {/* Zone 2: 5 Concise Single-Line Navigation Links */}
+          <nav
+            aria-label="Navegação principal"
+            className="hidden items-center gap-7 text-sm font-medium text-[#52525B] md:flex"
+          >
+            <button
+              type="button"
+              onClick={() => navigateToCategory('tratamentos')}
+              className="transition-colors hover:text-[#111113] whitespace-nowrap shrink-0"
+            >
+              Tratamentos
+            </button>
+            <button
+              type="button"
+              onClick={() => navigateToCategory('coloracao')}
+              className="transition-colors hover:text-[#111113] whitespace-nowrap shrink-0"
+            >
+              Coloração
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setView('store');
+                setAccountProfile('professional');
+                showToast('Tabela Salão Profissional (-25%) ativada.');
+                window.setTimeout(() => {
+                  document.getElementById('catalogo')?.scrollIntoView({ behavior: 'smooth' });
+                }, 40);
+              }}
+              className="transition-colors hover:text-[#111113] whitespace-nowrap shrink-0"
+            >
+              Salão Pro
+            </button>
+            <button
+              type="button"
+              onClick={() => setOrdersOpen(true)}
+              className="transition-colors hover:text-[#111113] whitespace-nowrap shrink-0"
+            >
+              Meus Pedidos
+            </button>
+            <button
+              type="button"
+              onClick={() => (user ? setOrdersOpen(true) : setAuthModalOpen(true))}
+              className="transition-colors hover:text-[#111113] whitespace-nowrap shrink-0"
+            >
+              {user ? `Conta · ${user.formattedPhone.slice(-4)}` : 'Entrar'}
+            </button>
+          </nav>
+
+          {/* Zone 3: 1 Primary Action */}
+          <div className="flex items-center shrink-0">
+            <button
+              type="button"
+              onClick={() => setCartOpen(true)}
+              className="inline-flex h-10 items-center gap-2 rounded-lg bg-[#111113] px-4 text-xs font-semibold text-white transition-colors hover:bg-[#27272A] whitespace-nowrap shrink-0"
+            >
+              <ShoppingBag className="h-4 w-4 text-[#C9A96E]" />
+              <span className="tabular-nums">Sacola ({totalCartItems})</span>
+            </button>
+          </div>
+        </div>
+      </header>
+
+      {/* Main Content */}
+      {view === 'checkout' ? (
+        <main>
+          <ExpressCheckout
+            items={cart}
+            authToken={authToken}
+            user={user}
+            accountProfile={accountProfile}
+            onAuthenticated={handleAuthenticated}
+            onChangeProfile={setAccountProfile}
+            onBackToStore={() => setView('store')}
+            onOrderPaid={handleOrderPaid}
+          />
+        </main>
+      ) : (
+        <main>
+          {/* Section 1: Editorial Split Hero (Full 1440px Presence, Deep Obsidian) */}
+          <section className="bg-[#0E0E11] text-[#FAF9F7]">
+            <div className="mx-auto grid max-w-[1440px] grid-cols-1 items-stretch lg:grid-cols-12">
+              <div className="flex flex-col justify-center px-6 py-14 sm:px-10 lg:col-span-6 lg:px-14 lg:py-20">
+                <p className="text-xs font-medium tracking-wide text-[#C9A96E]">
+                  K'enzza Hair Professional · kenzza.com.br
+                </p>
+                <h1 className="mt-4 max-w-xl font-display text-4xl font-semibold leading-[1.08] tracking-tight text-white [text-wrap:balance] sm:text-5xl lg:text-[3.5rem]">
+                  Engenharia capilar de salão com compra em segundos.
+                </h1>
+                <p className="mt-5 max-w-lg text-base leading-relaxed text-[#D4D4D8]">
+                  Reconstrução molecular, coloração KColor e nutrição botânica
+                  Ecotherapy. Entre sem senha via WhatsApp ou SMS e finalize com
+                  Pix ou 12x seguros na InfinitePay.
+                </p>
+
+                <div className="mt-8 flex flex-wrap items-center gap-4">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      document
+                        .getElementById('catalogo')
+                        ?.scrollIntoView({ behavior: 'smooth' })
+                    }
+                    className="inline-flex h-12 items-center gap-2 rounded-lg bg-[#FAF9F7] px-6 text-sm font-semibold text-[#111113] transition-colors hover:bg-[#EAE6DE] whitespace-nowrap"
+                  >
+                    Explorar catálogo
+                    <ArrowRight className="h-4 w-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setAuthModalOpen(true)}
+                    className="inline-flex h-12 items-center gap-2 rounded-lg border border-white/25 px-5 text-sm font-medium text-white transition-colors hover:border-white/60 whitespace-nowrap"
+                  >
+                    <MessageCircle className="h-4 w-4 text-[#C9A96E]" />
+                    {user ? 'Minha conta verificada' : 'Entrar via WhatsApp / SMS'}
+                  </button>
+                </div>
+
+                {/* Claim-adjacent concise proof strip */}
+                <div className="mt-10 grid grid-cols-3 gap-6 border-t border-white/10 pt-6 text-xs">
+                  <div>
+                    <p className="font-semibold text-white">Login sem senha</p>
+                    <p className="mt-0.5 text-[#A1A1AA]">Código via WhatsApp ou SMS</p>
+                  </div>
+                  <div>
+                    <p className="font-semibold text-white">Tabela Salão -25%</p>
+                    <p className="mt-0.5 text-[#A1A1AA]">CPF home care ou CNPJ Pro</p>
+                  </div>
+                  <div>
+                    <p className="font-semibold text-white">InfinitePay</p>
+                    <p className="mt-0.5 text-[#A1A1AA]">Pix 5% OFF ou até 12x</p>
+                  </div>
+                </div>
+              </div>
+
+              <div className="relative min-h-[320px] bg-[#18181B] lg:col-span-6 lg:min-h-[540px]">
+                {!heroImgError ? (
+                  <img
+                    src={HERO_IMAGE}
+                    alt="Linha profissional K'enzza Hair Professional em frascos preto fosco e dourado escovado"
+                    referrerPolicy="no-referrer"
+                    onError={() => setHeroImgError(true)}
+                    className="h-full w-full object-cover"
+                  />
+                ) : (
+                  <div className="flex h-full w-full items-center justify-center bg-gradient-to-br from-[#18181B] to-[#0E0E11] p-8 text-center">
+                    <span className="font-display text-3xl text-[#C9A96E]">
+                      K'enzza Hair Professional
+                    </span>
+                  </div>
+                )}
+              </div>
+            </div>
+          </section>
+
+          {/* Section 2: Featured Collection & Conversion Catalog */}
+          <section id="catalogo" className="mx-auto max-w-[1440px] px-4 py-16 sm:px-8 lg:py-20">
+            <div className="flex flex-col justify-between gap-6 border-b border-[#E6E3DD] pb-8 lg:flex-row lg:items-end">
+              <div>
+                <p className="text-xs font-medium text-[#8C6D32]">
+                  Catálogo Oficial K'enzza
+                </p>
+                <h2 className="mt-1.5 font-display text-3xl font-semibold tracking-tight text-[#111113] sm:text-4xl">
+                  Linhas Profissionais & Home Care
+                </h2>
+              </div>
+
+              {/* Customer Profile Switcher (Signature K'enzza Feature) */}
+              <div className="flex flex-wrap items-center gap-3">
+                <span className="text-xs font-medium text-[#52525B]">
+                  Tabela de preços:
+                </span>
+                <div className="inline-flex rounded-lg bg-[#EFECE6] p-1">
+                  <button
+                    type="button"
+                    onClick={() => setAccountProfile('consumer')}
+                    className={`rounded-md px-3.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
+                      accountProfile === 'consumer'
+                        ? 'bg-white text-[#111113] shadow-sm'
+                        : 'text-[#52525B] hover:text-[#111113]'
+                    }`}
+                  >
+                    Consumidor Final (CPF)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setAccountProfile('professional')}
+                    className={`rounded-md px-3.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
+                      accountProfile === 'professional'
+                        ? 'bg-[#111113] text-white shadow-sm'
+                        : 'text-[#52525B] hover:text-[#111113]'
+                    }`}
+                  >
+                    Salão / Profissional (-25%)
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {/* Interactive Filter Tabs + Search */}
+            <div className="mt-6 flex flex-col justify-between gap-4 md:flex-row md:items-center">
+              <div className="flex flex-wrap items-center gap-1.5 rounded-lg bg-[#F2F0EC] p-1">
+                {CATEGORIES.map((cat) => (
+                  <button
+                    key={cat.id}
+                    type="button"
+                    onClick={() => setActiveCategory(cat.id)}
+                    className={`rounded-md px-3.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
+                      activeCategory === cat.id
+                        ? 'bg-white text-[#111113] shadow-sm'
+                        : 'text-[#52525B] hover:text-[#111113]'
+                    }`}
+                  >
+                    {cat.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="relative w-full md:w-72">
+                <Search className="pointer-events-none absolute left-3.5 top-2.5 h-4 w-4 text-[#71717A]" />
+                <input
+                  type="search"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Buscar produto, linha ou nuance..."
+                  aria-label="Buscar produtos no catálogo"
+                  className="h-10 w-full rounded-lg border border-[#E6E3DD] bg-white pl-10 pr-4 text-xs text-[#111113] placeholder:text-[#A1A1AA] focus:border-[#111113] focus:outline-none"
+                />
+              </div>
+            </div>
+
+            {/* 3-Column Product Grid */}
+            {filteredProducts.length === 0 ? (
+              <div className="mt-12 rounded-xl border border-[#E6E3DD] bg-white p-12 text-center">
+                <p className="font-display text-2xl font-semibold text-[#111113]">
+                  Nenhum produto encontrado
+                </p>
+                <p className="mt-1.5 text-sm text-[#71717A]">
+                  Tente outro termo ou limpe os filtros de categoria.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveCategory('all');
+                    setSearchQuery('');
+                  }}
+                  className="mt-5 rounded-lg bg-[#111113] px-5 py-2.5 text-xs font-semibold text-white"
+                >
+                  Ver catálogo completo
+                </button>
+              </div>
+            ) : (
+              <div className="mt-8 grid grid-cols-1 gap-7 sm:grid-cols-2 lg:grid-cols-3">
+                {filteredProducts.map((product) => {
+                  const defaultVariant = product.variants[0];
+                  const unitPriceCents = getUnitPriceCents(
+                    defaultVariant.priceCents,
+                    accountProfile
+                  );
+                  const pixPriceCents = Math.round(
+                    unitPriceCents * (1 - PIX_DISCOUNT_RATE)
+                  );
+                  const installmentCents = Math.round(
+                    unitPriceCents / MAX_INSTALLMENTS
+                  );
+
+                  return (
+                    <article
+                      key={product.id}
+                      className="group flex flex-col overflow-hidden rounded-xl border border-[#E6E3DD] bg-white transition-transform duration-200 hover:-translate-y-0.5 hover:shadow-md"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => setSelectedProduct(product)}
+                        className="block w-full text-left focus-visible:outline-none"
+                      >
+                        <ProductMedia
+                          src={product.image}
+                          secondarySrc={product.secondaryImage}
+                          isBundle={product.isBundle}
+                          alt={product.name}
+                          aspectClass="aspect-[4/3]"
+                        />
+                      </button>
+
+                      <div className="flex flex-1 flex-col justify-between p-5">
+                        <div>
+                          {/* Clean unboxed metadata (Zero-Pill Rule) */}
+                          <div className="flex items-center justify-between gap-2 text-xs text-[#71717A]">
+                            <span>
+                              {product.categoryLabel} · {product.line}
+                            </span>
+                            {product.tag && (
+                              <span className="font-semibold text-[#8C6D32]">
+                                {product.tag}
+                              </span>
+                            )}
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={() => setSelectedProduct(product)}
+                            className="mt-2 block text-left"
+                          >
+                            <h3 className="text-base font-semibold text-[#111113] transition-colors group-hover:text-[#8C6D32]">
+                              {product.name}
+                            </h3>
+                          </button>
+                          <p className="mt-1 line-clamp-2 text-xs leading-relaxed text-[#52525B]">
+                            {product.shortDescription}
+                          </p>
+                        </div>
+
+                        <div className="mt-5 border-t border-[#F2F0EC] pt-4">
+                          <div className="flex items-baseline justify-between gap-2">
+                            <div className="flex items-baseline gap-2">
+                              <span className="text-lg font-bold text-[#111113] tabular-nums">
+                                {formatBRL(unitPriceCents)}
+                              </span>
+                              {accountProfile === 'professional' ? (
+                                <span className="text-xs text-[#A1A1AA] line-through tabular-nums">
+                                  {formatBRL(defaultVariant.priceCents)}
+                                </span>
+                              ) : defaultVariant.compareAtCents ? (
+                                <span className="text-xs text-[#A1A1AA] line-through tabular-nums">
+                                  {formatBRL(defaultVariant.compareAtCents)}
+                                </span>
+                              ) : null}
+                            </div>
+                            <span className="text-[11px] text-[#71717A]">
+                              {defaultVariant.label.split('·')[0].trim()}
+                            </span>
+                          </div>
+
+                          <p className="mt-1 text-[11px] text-[#52525B] tabular-nums">
+                            <span className="font-semibold text-[#15803D]">
+                              {formatBRL(pixPriceCents)} no Pix
+                            </span>{' '}
+                            · ou {MAX_INSTALLMENTS}x de {formatBRL(installmentCents)}
+                          </p>
+
+                          <div className="mt-4 grid grid-cols-2 gap-2">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                addToCart(product.id, defaultVariant.id, 1)
+                              }
+                              className="h-10 rounded-lg border border-[#D9D5CD] bg-white px-3 text-xs font-semibold text-[#111113] transition-colors hover:border-[#111113] whitespace-nowrap"
+                            >
+                              + Sacola
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleBuyNow(product.id, defaultVariant.id, 1)
+                              }
+                              className="h-10 rounded-lg bg-[#111113] px-3 text-xs font-semibold text-white transition-colors hover:bg-[#27272A] whitespace-nowrap"
+                            >
+                              Comprar agora
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+
+          {/* Section 3: Craftsmanship, Fast Login & InfinitePay Conversion Architecture */}
+          <section className="border-t border-[#E6E3DD] bg-[#F2F0EC]">
+            <div className="mx-auto grid max-w-[1440px] grid-cols-1 gap-10 px-4 py-16 sm:px-8 lg:grid-cols-12 lg:py-20">
+              <div className="lg:col-span-5">
+                <p className="text-xs font-medium text-[#8C6D32]">
+                  Experiência de Alta Conversão
+                </p>
+                <h2 className="mt-2 font-display text-3xl font-semibold tracking-tight text-[#111113] sm:text-4xl [text-wrap:balance]">
+                  Projetada para compras rápidas sem fricção.
+                </h2>
+                <p className="mt-4 text-sm leading-relaxed text-[#52525B]">
+                  Mantemos a identidade sofisticada da K'enzza Hair Professional,
+                  eliminando cadastros longos e senhas esquecidas para maximizar
+                  a conversão tanto no celular quanto no desktop.
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 gap-8 sm:grid-cols-3 lg:col-span-7">
+                <div className="border-t border-[#D9D5CD] pt-5">
+                  <MessageCircle className="h-5 w-5 text-[#8C6D32]" />
+                  <h3 className="mt-3 text-sm font-semibold text-[#111113]">
+                    01. Login por WhatsApp ou SMS
+                  </h3>
+                  <p className="mt-1.5 text-xs leading-relaxed text-[#52525B]">
+                    Acesso em segundos com código único de 6 dígitos. Na segunda
+                    compra, endereço e perfil CPF/CNPJ já aparecem preenchidos.
+                  </p>
+                </div>
+
+                <div className="border-t border-[#D9D5CD] pt-5">
+                  <CreditCard className="h-5 w-5 text-[#8C6D32]" />
+                  <h3 className="mt-3 text-sm font-semibold text-[#111113]">
+                    02. Checkout InfinitePay
+                  </h3>
+                  <p className="mt-1.5 text-xs leading-relaxed text-[#52525B]">
+                    Integração direta com a API InfinitePay para Pix com 5% OFF
+                    instantâneo e cartão de crédito em até 12x com validação segura.
+                  </p>
+                </div>
+
+                <div className="border-t border-[#D9D5CD] pt-5">
+                  <ShieldCheck className="h-5 w-5 text-[#8C6D32]" />
+                  <h3 className="mt-3 text-sm font-semibold text-[#111113]">
+                    03. Tabela Direta Salão Pro
+                  </h3>
+                  <p className="mt-1.5 text-xs leading-relaxed text-[#52525B]">
+                    Profissionais da beleza e salões com CNPJ acessam linhas
+                    técnicas de 1L e colorações KColor com 25% de desconto imediato.
+                  </p>
+                </div>
+              </div>
+            </div>
+          </section>
+        </main>
+      )}
+
+      {/* Section 4: Quiet Editorial Footer */}
+      <footer className="border-t border-[#E6E3DD] bg-[#FAF9F7]">
+        <div className="mx-auto flex max-w-[1440px] flex-col justify-between gap-6 px-4 py-10 text-xs text-[#71717A] sm:flex-row sm:items-center sm:px-8">
+          <div>
+            <span className="font-display text-xl font-bold text-[#111113]">
+              K'enzza
+            </span>
+            <p className="mt-1">
+              © 2026 K'enzza Hair Professional · kenzza.com.br · Todos os direitos reservados.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
+            <span>Pagamentos via InfinitePay (Pix e Cartão até 12x)</span>
+            <span aria-hidden="true">·</span>
+            <button
+              type="button"
+              onClick={() => setAuthModalOpen(true)}
+              className="font-medium text-[#111113] hover:underline"
+            >
+              Acesso WhatsApp / SMS
+            </button>
+            <button
+              type="button"
+              onClick={() => setOrdersOpen(true)}
+              className="font-medium text-[#111113] hover:underline"
+            >
+              Acompanhar Pedido
+            </button>
+          </div>
+        </div>
+      </footer>
+
+      {/* Passwordless Login Modal */}
+      {authModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-[2px]"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Entrar via WhatsApp ou SMS"
+          onClick={() => setAuthModalOpen(false)}
+        >
+          <div
+            className="relative w-full max-w-md rounded-xl bg-[#FAF9F7] p-6 shadow-2xl sm:p-8"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <button
+              type="button"
+              onClick={() => setAuthModalOpen(false)}
+              aria-label="Fechar janela de login"
+              className="absolute right-4 top-4 flex h-9 w-9 items-center justify-center rounded-lg text-[#52525B] hover:bg-[#EFECE6]"
+            >
+              <X className="h-5 w-5" />
+            </button>
+            <OtpAuthPanel
+              defaultProfile={accountProfile}
+              onAuthenticated={handleAuthenticated}
+            />
+          </div>
+        </div>
+      )}
+
+      {/* Product Detail Modal */}
+      {selectedProduct && (
+        <ProductDetailModal
+          product={selectedProduct}
+          accountProfile={accountProfile}
+          onClose={() => setSelectedProduct(null)}
+          onAddToCart={addToCart}
+          onBuyNow={handleBuyNow}
+        />
+      )}
+
+      {/* Slide-Over Shopping Bag */}
+      <CartDrawer
+        open={cartOpen}
+        items={cart}
+        accountProfile={accountProfile}
+        onClose={() => setCartOpen(false)}
+        onUpdateQty={updateCartQty}
+        onRemoveItem={removeCartItem}
+        onProceedCheckout={() => {
+          setCartOpen(false);
+          setView('checkout');
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+        }}
+      />
+
+      {/* Authenticated Orders Drawer */}
+      <OrdersDrawer
+        open={ordersOpen}
+        user={user}
+        orders={orders}
+        loading={ordersLoading}
+        onClose={() => setOrdersOpen(false)}
+        onRequestLogin={() => setAuthModalOpen(true)}
+        onSignOut={handleSignOut}
+      />
+
+      {/* Non-intrusive bottom toast */}
+      {toastMessage && (
+        <div
+          role="status"
+          className="fixed bottom-5 right-5 z-50 flex items-center gap-2 rounded-lg bg-[#111113] px-4 py-3 text-xs font-medium text-white shadow-lg"
+        >
+          <Check className="h-4 w-4 text-[#C9A96E]" />
+          <span>{toastMessage}</span>
+        </div>
+      )}
+    </div>
+  );
+}

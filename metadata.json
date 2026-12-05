@@ -1,0 +1,6 @@
+{
+  "name": "K'enzza Hair Professional",
+  "description": "Loja virtual oficial K'enzza (kenzza.com.br) de cosméticos capilares profissionais com login rápido por código via WhatsApp ou SMS e checkout integrado InfinitePay.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

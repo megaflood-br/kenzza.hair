@@ -1,0 +1,1083 @@
+import crypto from 'node:crypto';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import dotenv from 'dotenv';
+import express, { type NextFunction, type Request, type Response } from 'express';
+import {
+  FREE_SHIPPING_THRESHOLD_CENTS,
+  PIX_DISCOUNT_RATE,
+  findCatalogVariant,
+  formatBRL,
+  getUnitPriceCents,
+  type AccountProfileType,
+} from './src/data/catalog.ts';
+
+dotenv.config();
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const PORT = Number(process.env.PORT || 3000);
+const SESSION_SECRET =
+  process.env.SESSION_SECRET && process.env.SESSION_SECRET.length >= 16
+    ? process.env.SESSION_SECRET
+    : crypto.randomBytes(32).toString('hex');
+
+const INFINITEPAY_API_BASE = 'https://api.checkout.infinitepay.io';
+const OTP_TTL_MS = 5 * 60 * 1000;
+const OTP_COOLDOWN_MS = 20 * 1000;
+const OTP_MAX_ATTEMPTS = 5;
+const OTP_RATE_WINDOW_MS = 15 * 60 * 1000;
+const OTP_MAX_REQUESTS_PER_WINDOW = 6;
+const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
+export interface SavedAddress {
+  cep: string;
+  street: string;
+  number: string;
+  complement?: string;
+  neighborhood: string;
+  city: string;
+  state: string;
+}
+
+interface UserRecord {
+  phone: string;
+  name: string;
+  email: string;
+  document: string;
+  accountType: AccountProfileType;
+  savedAddress?: SavedAddress;
+  createdAt: string;
+  lastLoginAt: string;
+}
+
+interface OtpChallenge {
+  challengeId: string;
+  phone: string;
+  channel: 'whatsapp' | 'sms';
+  salt: string;
+  codeHash: string;
+  expiresAt: number;
+  attempts: number;
+  consumed: boolean;
+}
+
+interface OrderItemRecord {
+  productId: string;
+  variantId: string;
+  sku: string;
+  name: string;
+  variantLabel: string;
+  quantity: number;
+  unitPriceCents: number;
+  totalPriceCents: number;
+}
+
+interface OrderRecord {
+  orderNsu: string;
+  phone: string;
+  customerName: string;
+  customerDocument: string;
+  accountType: AccountProfileType;
+  paymentMethod: 'pix' | 'credit_card';
+  installments: number;
+  shippingMethod: 'pac' | 'sedex' | 'free';
+  shippingCents: number;
+  subtotalCents: number;
+  pixDiscountCents: number;
+  totalCents: number;
+  items: OrderItemRecord[];
+  address: SavedAddress;
+  status: 'pending_payment' | 'paid' | 'cancelled';
+  mode: 'live' | 'sandbox';
+  checkoutUrl?: string;
+  transactionNsu?: string;
+  slug?: string;
+  createdAt: string;
+  paidAt?: string;
+}
+
+interface AuthenticatedRequest extends Request {
+  userPhone?: string;
+}
+
+// In-memory runtime stores (server-authoritative)
+const users = new Map<string, UserRecord>();
+const otpChallenges = new Map<string, OtpChallenge>();
+const phoneOtpTimestamps = new Map<string, number[]>();
+const orders = new Map<string, OrderRecord>();
+
+function normalizeBrPhone(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  let digits = raw.replace(/\D/g, '');
+  if (digits.startsWith('55') && (digits.length === 12 || digits.length === 13)) {
+    digits = digits.slice(2);
+  }
+  if (digits.length !== 10 && digits.length !== 11) {
+    return null;
+  }
+  return digits;
+}
+
+function formatBrPhoneDisplay(digits: string): string {
+  if (digits.length === 11) {
+    return `(${digits.slice(0, 2)}) ${digits.slice(2, 7)}-${digits.slice(7)}`;
+  }
+  return `(${digits.slice(0, 2)}) ${digits.slice(2, 6)}-${digits.slice(6)}`;
+}
+
+function hashOtp(code: string, salt: string): string {
+  return crypto.scryptSync(code, salt, 32).toString('hex');
+}
+
+function timingSafeHexEqual(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, 'hex');
+  const bufB = Buffer.from(b, 'hex');
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+function signSessionToken(phone: string): string {
+  const payload = Buffer.from(
+    JSON.stringify({
+      sub: phone,
+      iat: Date.now(),
+      exp: Date.now() + SESSION_TTL_MS,
+    })
+  ).toString('base64url');
+  const signature = crypto
+    .createHmac('sha256', SESSION_SECRET)
+    .update(payload)
+    .digest('base64url');
+  return `${payload}.${signature}`;
+}
+
+function verifySessionToken(token: string): string | null {
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+  const [payload, signature] = parts;
+  const expected = crypto
+    .createHmac('sha256', SESSION_SECRET)
+    .update(payload)
+    .digest('base64url');
+  const sigBuf = Buffer.from(signature);
+  const expBuf = Buffer.from(expected);
+  if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
+    if (
+      typeof parsed?.sub !== 'string' ||
+      typeof parsed?.exp !== 'number' ||
+      Date.now() > parsed.exp
+    ) {
+      return null;
+    }
+    return parsed.sub;
+  } catch {
+    return null;
+  }
+}
+
+function requireAuth(req: AuthenticatedRequest, res: Response, next: NextFunction) {
+  const header = req.headers.authorization;
+  if (!header || !header.startsWith('Bearer ')) {
+    res.status(401).json({ error: 'Sessão não autenticada. Faça login via WhatsApp ou SMS.' });
+    return;
+  }
+  const token = header.slice('Bearer '.length).trim();
+  const phone = verifySessionToken(token);
+  if (!phone) {
+    res.status(401).json({ error: 'Sessão expirada ou inválida. Solicite um novo código.' });
+    return;
+  }
+  req.userPhone = phone;
+  next();
+}
+
+function isPrivateOrLoopbackHost(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (
+    host === 'localhost' ||
+    host === '::1' ||
+    host === '0.0.0.0' ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal')
+  ) {
+    return true;
+  }
+  if (/^127\./.test(host) || /^10\./.test(host) || /^192\.168\./.test(host) || /^169\.254\./.test(host)) {
+    return true;
+  }
+  const match172 = /^172\.(\d+)\./.exec(host);
+  if (match172) {
+    const secondOctet = Number(match172[1]);
+    if (secondOctet >= 16 && secondOctet <= 31) return true;
+  }
+  if (host.startsWith('fc') || host.startsWith('fd') || host.startsWith('fe80:')) {
+    return true;
+  }
+  return false;
+}
+
+function getEvolutionConfig(): {
+  baseUrl: string;
+  instanceName: string;
+  apiKey: string;
+} | null {
+  const rawUrl = process.env.EVOLUTION_API_URL?.trim();
+  const instanceName = process.env.EVOLUTION_INSTANCE_NAME?.trim();
+  const apiKey = process.env.EVOLUTION_API_KEY?.trim();
+
+  if (!rawUrl || !instanceName || !apiKey) return null;
+
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
+    if (isPrivateOrLoopbackHost(parsed.hostname)) return null;
+    const baseUrl = `${parsed.origin}${parsed.pathname}`.replace(/\/+$/, '');
+    return { baseUrl, instanceName, apiKey };
+  } catch {
+    return null;
+  }
+}
+
+async function sendEvolutionWhatsAppText(phone: string, text: string): Promise<boolean> {
+  const config = getEvolutionConfig();
+  if (!config) return false;
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 6000);
+  try {
+    const endpoint = `${config.baseUrl}/message/sendText/${encodeURIComponent(
+      config.instanceName
+    )}`;
+    const response = await fetch(endpoint, {
+      method: 'POST',
+      signal: controller.signal,
+      headers: {
+        'Content-Type': 'application/json',
+        apikey: config.apiKey,
+      },
+      body: JSON.stringify({
+        number: `55${phone}`,
+        text,
+        delay: 600,
+        linkPreview: false,
+      }),
+    });
+    return response.ok;
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+function notifyOrderPaidViaWhatsApp(order: OrderRecord): void {
+  if (!getEvolutionConfig()) return;
+  const msg = [
+    `*K'enzza Hair Professional*`,
+    ``,
+    `Pagamento confirmado para o pedido *${order.orderNsu}*!`,
+    `Total pago: *${formatBRL(order.totalCents)}*`,
+    `Entrega: ${order.address.street}, ${order.address.number} — ${order.address.city}/${order.address.state}`,
+    ``,
+    `Seu pedido já está em separação. Assim que postado, enviaremos o código de rastreio por aqui.`,
+  ].join('\n');
+
+  void sendEvolutionWhatsAppText(order.phone, msg);
+}
+
+async function dispatchExternalOtp(
+  phone: string,
+  channel: 'whatsapp' | 'sms',
+  code: string
+): Promise<{
+  status: 'delivered' | 'preview' | 'provider_error';
+  provider: 'evolution_api' | 'twilio_sms' | 'preview';
+}> {
+  const e164 = `+55${phone}`;
+
+  if (channel === 'whatsapp') {
+    if (getEvolutionConfig()) {
+      const text = [
+        `*K'enzza Hair Professional*`,
+        ``,
+        `Seu código de acesso rápido é: *${code}*`,
+        ``,
+        `Válido por 5 minutos. Não compartilhe este código com terceiros.`,
+      ].join('\n');
+      const ok = await sendEvolutionWhatsAppText(phone, text);
+      return {
+        status: ok ? 'delivered' : 'provider_error',
+        provider: 'evolution_api',
+      };
+    }
+  }
+
+  if (channel === 'sms') {
+    const sid = process.env.TWILIO_ACCOUNT_SID?.trim();
+    const authToken = process.env.TWILIO_AUTH_TOKEN?.trim();
+    const fromNumber = process.env.TWILIO_FROM_NUMBER?.trim();
+    if (sid && authToken && fromNumber) {
+      try {
+        const auth = Buffer.from(`${sid}:${authToken}`).toString('base64');
+        const form = new URLSearchParams({
+          To: e164,
+          From: fromNumber,
+          Body: `K'enzza (kenzza.com.br): seu código de verificação é ${code}. Expira em 5 min.`,
+        });
+        const response = await fetch(
+          `https://api.twilio.com/2010-04-01/Accounts/${encodeURIComponent(sid)}/Messages.json`,
+          {
+            method: 'POST',
+            headers: {
+              Authorization: `Basic ${auth}`,
+              'Content-Type': 'application/x-www-form-urlencoded',
+            },
+            body: form.toString(),
+          }
+        );
+        return {
+          status: response.ok ? 'delivered' : 'provider_error',
+          provider: 'twilio_sms',
+        };
+      } catch {
+        return { status: 'provider_error', provider: 'twilio_sms' };
+      }
+    }
+  }
+
+  return { status: 'preview', provider: 'preview' };
+}
+
+function calculateShippingOptions(cepDigits: string, subtotalCents: number) {
+  const regionDigit = Number(cepDigits[0] || '0');
+  const isSoutheast = regionDigit >= 0 && regionDigit <= 3;
+  const pacCents = isSoutheast ? 1890 : 2790;
+  const sedexCents = isSoutheast ? 3190 : 4690;
+  const qualifiesFree = subtotalCents >= FREE_SHIPPING_THRESHOLD_CENTS;
+
+  return {
+    free: {
+      id: 'free' as const,
+      label: 'Frete Grátis K\'enzza',
+      days: isSoutheast ? '3 a 5 dias úteis' : '5 a 8 dias úteis',
+      priceCents: 0,
+      available: qualifiesFree,
+    },
+    pac: {
+      id: 'pac' as const,
+      label: 'Correios PAC',
+      days: isSoutheast ? '4 a 6 dias úteis' : '6 a 10 dias úteis',
+      priceCents: qualifiesFree ? 0 : pacCents,
+      available: true,
+    },
+    sedex: {
+      id: 'sedex' as const,
+      label: 'SEDEX Expresso',
+      days: isSoutheast ? '1 a 2 dias úteis' : '2 a 4 dias úteis',
+      priceCents: sedexCents,
+      available: true,
+    },
+  };
+}
+
+function getSafeBaseUrl(req: Request): string {
+  const configured = process.env.APP_URL?.trim();
+  if (configured && configured.startsWith('https://')) {
+    return configured.replace(/\/+$/, '');
+  }
+  const proto = (req.headers['x-forwarded-proto'] as string)?.split(',')[0] || req.protocol;
+  const host = (req.headers['x-forwarded-host'] as string)?.split(',')[0] || req.get('host');
+  return `${proto}://${host}`;
+}
+
+function isSafeHttpsUrl(value: unknown): value is string {
+  if (typeof value !== 'string') return false;
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+async function createServer() {
+  const app = express();
+  app.set('trust proxy', 1);
+  app.use(express.json({ limit: '100kb' }));
+
+  // Safe integration status (booleans only, never secrets)
+  app.get('/api/config/integrations', (_req, res) => {
+    res.json({
+      infinitePayConfigured: Boolean(process.env.INFINITEPAY_HANDLE?.trim()),
+      whatsappConfigured: Boolean(getEvolutionConfig()),
+      whatsappProvider: 'evolution_api',
+      smsConfigured: Boolean(
+        process.env.TWILIO_ACCOUNT_SID?.trim() &&
+          process.env.TWILIO_AUTH_TOKEN?.trim() &&
+          process.env.TWILIO_FROM_NUMBER?.trim()
+      ),
+    });
+  });
+
+  // 1. Request Passwordless OTP via WhatsApp or SMS
+  app.post('/api/auth/request-otp', async (req, res) => {
+    const phone = normalizeBrPhone(req.body?.phone);
+    const channel = req.body?.channel === 'sms' ? 'sms' : 'whatsapp';
+
+    if (!phone) {
+      res.status(400).json({ error: 'Informe um número de celular brasileiro válido com DDD.' });
+      return;
+    }
+
+    const now = Date.now();
+    const history = (phoneOtpTimestamps.get(phone) || []).filter(
+      (ts) => now - ts < OTP_RATE_WINDOW_MS
+    );
+
+    const lastSent = history[history.length - 1];
+    if (lastSent && now - lastSent < OTP_COOLDOWN_MS) {
+      const waitSeconds = Math.ceil((OTP_COOLDOWN_MS - (now - lastSent)) / 1000);
+      res.status(429).json({
+        error: `Aguarde ${waitSeconds}s antes de solicitar um novo código.`,
+      });
+      return;
+    }
+
+    if (history.length >= OTP_MAX_REQUESTS_PER_WINDOW) {
+      res.status(429).json({
+        error: 'Muitas tentativas recentes. Tente novamente em alguns minutos.',
+      });
+      return;
+    }
+
+    history.push(now);
+    phoneOtpTimestamps.set(phone, history);
+
+    const code = String(crypto.randomInt(100000, 1000000));
+    const salt = crypto.randomBytes(16).toString('hex');
+    const challengeId = crypto.randomUUID();
+
+    otpChallenges.set(challengeId, {
+      challengeId,
+      phone,
+      channel,
+      salt,
+      codeHash: hashOtp(code, salt),
+      expiresAt: now + OTP_TTL_MS,
+      attempts: 0,
+      consumed: false,
+    });
+
+    const delivery = await dispatchExternalOtp(phone, channel, code);
+
+    if (delivery.status === 'provider_error') {
+      otpChallenges.delete(challengeId);
+      res.status(502).json({
+        error:
+          channel === 'whatsapp'
+            ? 'Não foi possível enviar pelo WhatsApp agora. Tente via SMS.'
+            : 'Não foi possível enviar o SMS agora. Tente via WhatsApp.',
+      });
+      return;
+    }
+
+    res.json({
+      challengeId,
+      channel,
+      maskedPhone: formatBrPhoneDisplay(phone),
+      expiresInSeconds: Math.floor(OTP_TTL_MS / 1000),
+      deliveryMode: delivery.status === 'delivered' ? 'live' : 'preview',
+      provider: delivery.provider,
+      ...(delivery.status === 'preview' ? { previewCode: code } : {}),
+    });
+  });
+
+  // 2. Verify OTP and Issue Bearer Session Token
+  app.post('/api/auth/verify-otp', (req, res) => {
+    const challengeId = typeof req.body?.challengeId === 'string' ? req.body.challengeId : '';
+    const code = typeof req.body?.code === 'string' ? req.body.code.replace(/\D/g, '') : '';
+    const requestedProfile: AccountProfileType =
+      req.body?.accountType === 'professional' ? 'professional' : 'consumer';
+
+    if (!challengeId || code.length !== 6) {
+      res.status(400).json({ error: 'Informe o código de 6 dígitos enviado.' });
+      return;
+    }
+
+    const challenge = otpChallenges.get(challengeId);
+    if (!challenge || challenge.consumed) {
+      res.status(400).json({ error: 'Código inválido ou já utilizado. Solicite um novo.' });
+      return;
+    }
+
+    if (Date.now() > challenge.expiresAt) {
+      otpChallenges.delete(challengeId);
+      res.status(400).json({ error: 'Código expirado. Solicite um novo código.' });
+      return;
+    }
+
+    if (challenge.attempts >= OTP_MAX_ATTEMPTS) {
+      otpChallenges.delete(challengeId);
+      res.status(429).json({ error: 'Limite de tentativas excedido. Solicite um novo código.' });
+      return;
+    }
+
+    challenge.attempts += 1;
+    const candidateHash = hashOtp(code, challenge.salt);
+    if (!timingSafeHexEqual(candidateHash, challenge.codeHash)) {
+      res.status(401).json({
+        error: `Código incorreto. Restam ${Math.max(
+          0,
+          OTP_MAX_ATTEMPTS - challenge.attempts
+        )} tentativa(s).`,
+      });
+      return;
+    }
+
+    challenge.consumed = true;
+    otpChallenges.delete(challengeId);
+
+    const nowIso = new Date().toISOString();
+    let user = users.get(challenge.phone);
+    if (!user) {
+      user = {
+        phone: challenge.phone,
+        name: '',
+        email: '',
+        document: '',
+        accountType: requestedProfile,
+        createdAt: nowIso,
+        lastLoginAt: nowIso,
+      };
+      users.set(challenge.phone, user);
+    } else {
+      user.lastLoginAt = nowIso;
+    }
+
+    const token = signSessionToken(user.phone);
+    res.json({
+      token,
+      user: {
+        ...user,
+        formattedPhone: formatBrPhoneDisplay(user.phone),
+      },
+    });
+  });
+
+  // 3. Authenticated User Profile
+  app.get('/api/auth/me', requireAuth, (req: AuthenticatedRequest, res) => {
+    const user = users.get(req.userPhone!);
+    if (!user) {
+      res.status(404).json({ error: 'Conta não encontrada.' });
+      return;
+    }
+    res.json({
+      user: {
+        ...user,
+        formattedPhone: formatBrPhoneDisplay(user.phone),
+      },
+    });
+  });
+
+  app.patch('/api/auth/profile', requireAuth, (req: AuthenticatedRequest, res) => {
+    const user = users.get(req.userPhone!);
+    if (!user) {
+      res.status(404).json({ error: 'Conta não encontrada.' });
+      return;
+    }
+
+    if (typeof req.body?.name === 'string') {
+      user.name = req.body.name.trim().slice(0, 100);
+    }
+    if (typeof req.body?.email === 'string') {
+      user.email = req.body.email.trim().slice(0, 120);
+    }
+    if (typeof req.body?.document === 'string') {
+      user.document = req.body.document.replace(/\D/g, '').slice(0, 14);
+    }
+    if (req.body?.accountType === 'consumer' || req.body?.accountType === 'professional') {
+      user.accountType = req.body.accountType;
+    }
+    if (req.body?.savedAddress && typeof req.body.savedAddress === 'object') {
+      const addr = req.body.savedAddress;
+      const cepDigits = typeof addr.cep === 'string' ? addr.cep.replace(/\D/g, '').slice(0, 8) : '';
+      if (cepDigits.length === 8) {
+        user.savedAddress = {
+          cep: cepDigits,
+          street: String(addr.street || '').trim().slice(0, 120),
+          number: String(addr.number || '').trim().slice(0, 20),
+          complement: String(addr.complement || '').trim().slice(0, 80),
+          neighborhood: String(addr.neighborhood || '').trim().slice(0, 80),
+          city: String(addr.city || '').trim().slice(0, 80),
+          state: String(addr.state || '').trim().toUpperCase().slice(0, 2),
+        };
+      }
+    }
+
+    res.json({
+      user: {
+        ...user,
+        formattedPhone: formatBrPhoneDisplay(user.phone),
+      },
+    });
+  });
+
+  // 4. Brazilian CEP Lookup Proxy (SSRF-safe strict 8-digit allowlisted host)
+  app.get('/api/cep/:cep', async (req, res) => {
+    const cepDigits = String(req.params.cep || '').replace(/\D/g, '');
+    if (!/^\d{8}$/.test(cepDigits)) {
+      res.status(400).json({ error: 'CEP inválido. Digite os 8 números.' });
+      return;
+    }
+
+    const subtotalParam = Number(req.query.subtotalCents || 0);
+    const subtotalCents =
+      Number.isFinite(subtotalParam) && subtotalParam >= 0 ? Math.floor(subtotalParam) : 0;
+    const shippingOptions = calculateShippingOptions(cepDigits, subtotalCents);
+
+    try {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 3500);
+      const response = await fetch(`https://viacep.com.br/ws/${cepDigits}/json/`, {
+        signal: controller.signal,
+        headers: { Accept: 'application/json' },
+      });
+      clearTimeout(timeout);
+
+      if (response.ok) {
+        const data = (await response.json()) as {
+          erro?: boolean;
+          logradouro?: string;
+          bairro?: string;
+          localidade?: string;
+          uf?: string;
+        };
+        if (data.erro) {
+          res.status(404).json({ error: 'CEP não encontrado.' });
+          return;
+        }
+        res.json({
+          cep: cepDigits,
+          street: data.logradouro || '',
+          neighborhood: data.bairro || '',
+          city: data.localidade || '',
+          state: data.uf || '',
+          shippingOptions,
+        });
+        return;
+      }
+    } catch {
+      // Graceful offline/sandbox fallback if external network is unavailable
+    }
+
+    res.json({
+      cep: cepDigits,
+      street: '',
+      neighborhood: '',
+      city: '',
+      state: '',
+      shippingOptions,
+      manualEntry: true,
+    });
+  });
+
+  // 5. Create InfinitePay Checkout Link (Authoritative Server Pricing)
+  app.post('/api/checkout/infinitepay', requireAuth, async (req: AuthenticatedRequest, res) => {
+    const user = users.get(req.userPhone!);
+    if (!user) {
+      res.status(401).json({ error: 'Conta não encontrada.' });
+      return;
+    }
+
+    const rawItems = Array.isArray(req.body?.items) ? req.body.items : [];
+    if (rawItems.length === 0 || rawItems.length > 40) {
+      res.status(400).json({ error: 'Sacola vazia ou quantidade de itens inválida.' });
+      return;
+    }
+
+    const customerName = String(req.body?.customerName || user.name || '').trim().slice(0, 100);
+    const customerDocument = String(req.body?.customerDocument || user.document || '')
+      .replace(/\D/g, '')
+      .slice(0, 14);
+    const accountType: AccountProfileType =
+      req.body?.accountType === 'professional' ? 'professional' : 'consumer';
+    const paymentMethod: 'pix' | 'credit_card' =
+      req.body?.paymentMethod === 'credit_card' ? 'credit_card' : 'pix';
+    const rawInstallments = Number(req.body?.installments || 1);
+    const installments =
+      paymentMethod === 'pix'
+        ? 1
+        : Math.min(12, Math.max(1, Number.isFinite(rawInstallments) ? Math.floor(rawInstallments) : 1));
+
+    if (customerName.length < 2) {
+      res.status(400).json({ error: 'Informe seu nome completo ou razão social.' });
+      return;
+    }
+    if (customerDocument.length !== 11 && customerDocument.length !== 14) {
+      res.status(400).json({ error: 'Informe um CPF (11 dígitos) ou CNPJ (14 dígitos) válido.' });
+      return;
+    }
+    if (accountType === 'professional' && customerDocument.length !== 14 && customerDocument.length !== 11) {
+      res.status(400).json({ error: 'Informe um CNPJ ou CPF profissional válido.' });
+      return;
+    }
+
+    const addr = req.body?.address;
+    const cepDigits = typeof addr?.cep === 'string' ? addr.cep.replace(/\D/g, '') : '';
+    if (!/^\d{8}$/.test(cepDigits) || !String(addr?.street || '').trim() || !String(addr?.number || '').trim()) {
+      res.status(400).json({ error: 'Preencha o endereço de entrega completo (CEP, rua e número).' });
+      return;
+    }
+
+    const address: SavedAddress = {
+      cep: cepDigits,
+      street: String(addr.street).trim().slice(0, 120),
+      number: String(addr.number).trim().slice(0, 20),
+      complement: String(addr.complement || '').trim().slice(0, 80),
+      neighborhood: String(addr.neighborhood || '').trim().slice(0, 80),
+      city: String(addr.city || '').trim().slice(0, 80),
+      state: String(addr.state || '').trim().toUpperCase().slice(0, 2),
+    };
+
+    // Persist customer data for 1-click next purchase
+    user.name = customerName;
+    user.document = customerDocument;
+    user.accountType = accountType;
+    user.savedAddress = address;
+
+    // Authoritative server-side price computation
+    const resolvedItems: OrderItemRecord[] = [];
+    let subtotalCents = 0;
+
+    for (const item of rawItems) {
+      const productId = typeof item?.productId === 'string' ? item.productId : '';
+      const variantId = typeof item?.variantId === 'string' ? item.variantId : '';
+      const quantity = Number(item?.quantity);
+
+      if (!Number.isInteger(quantity) || quantity < 1 || quantity > 50) {
+        res.status(400).json({ error: 'Quantidade de item inválida.' });
+        return;
+      }
+
+      const found = findCatalogVariant(productId, variantId);
+      if (!found || !found.variant.inStock) {
+        res.status(400).json({ error: 'Produto indisponível no catálogo.' });
+        return;
+      }
+
+      const unitPriceCents = getUnitPriceCents(found.variant.priceCents, accountType);
+      const totalPriceCents = unitPriceCents * quantity;
+      subtotalCents += totalPriceCents;
+
+      resolvedItems.push({
+        productId: found.product.id,
+        variantId: found.variant.id,
+        sku: found.variant.sku,
+        name: found.product.name,
+        variantLabel: found.variant.label,
+        quantity,
+        unitPriceCents,
+        totalPriceCents,
+      });
+    }
+
+    const shippingOptions = calculateShippingOptions(cepDigits, subtotalCents);
+    let shippingMethod: 'pac' | 'sedex' | 'free' =
+      req.body?.shippingMethod === 'sedex'
+        ? 'sedex'
+        : req.body?.shippingMethod === 'free' && shippingOptions.free.available
+        ? 'free'
+        : 'pac';
+
+    if (shippingMethod === 'pac' && shippingOptions.free.available) {
+      shippingMethod = 'free';
+    }
+
+    const shippingCents = shippingOptions[shippingMethod].priceCents;
+    const pixDiscountCents =
+      paymentMethod === 'pix' ? Math.round(subtotalCents * PIX_DISCOUNT_RATE) : 0;
+    const totalCents = Math.max(100, subtotalCents - pixDiscountCents + shippingCents);
+
+    const orderNsu = `KNZ-${Date.now().toString(36).toUpperCase()}-${crypto
+      .randomBytes(2)
+      .toString('hex')
+      .toUpperCase()}`;
+
+    const baseUrl = getSafeBaseUrl(req);
+    const infinitePayHandle = process.env.INFINITEPAY_HANDLE?.trim();
+    const infinitePayApiKey = process.env.INFINITEPAY_API_KEY?.trim();
+
+    // Build InfinitePay Checkout Integrated payload (values in centavos)
+    const infinitePayItems = resolvedItems.map((it) => {
+      const discountedUnit =
+        paymentMethod === 'pix'
+          ? Math.round(it.unitPriceCents * (1 - PIX_DISCOUNT_RATE))
+          : it.unitPriceCents;
+      return {
+        description: `${it.name} (${it.variantLabel})`,
+        price: discountedUnit,
+        quantity: it.quantity,
+      };
+    });
+
+    if (shippingCents > 0) {
+      infinitePayItems.push({
+        description: `Frete ${shippingOptions[shippingMethod].label}`,
+        price: shippingCents,
+        quantity: 1,
+      });
+    }
+
+    const infinitePayPayload = {
+      handle: infinitePayHandle || 'kenzza',
+      items: infinitePayItems,
+      order_nsu: orderNsu,
+      redirect_url: `${baseUrl}/?checkout_return=1&order_nsu=${encodeURIComponent(orderNsu)}`,
+      webhook_url: `${baseUrl}/api/webhook/infinitepay`,
+      customer: {
+        name: customerName,
+        phone_number: `+55${user.phone}`,
+      },
+    };
+
+    let checkoutUrl: string | undefined;
+    let mode: 'live' | 'sandbox' = 'sandbox';
+
+    if (infinitePayHandle) {
+      try {
+        const headers: Record<string, string> = {
+          'Content-Type': 'application/json',
+        };
+        if (infinitePayApiKey) {
+          headers['X-Api-Key'] = infinitePayApiKey;
+        }
+
+        const ipResponse = await fetch(`${INFINITEPAY_API_BASE}/links`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(infinitePayPayload),
+        });
+
+        if (ipResponse.ok) {
+          const ipData = (await ipResponse.json()) as {
+            url?: string;
+            checkout_url?: string;
+            slug?: string;
+          };
+          const candidateUrl = ipData.url || ipData.checkout_url;
+          if (isSafeHttpsUrl(candidateUrl)) {
+            checkoutUrl = candidateUrl;
+            mode = 'live';
+          }
+        }
+      } catch {
+        // Fall back to sandbox checkout preview if InfinitePay endpoint is unreachable
+      }
+    }
+
+    const order: OrderRecord = {
+      orderNsu,
+      phone: user.phone,
+      customerName,
+      customerDocument,
+      accountType,
+      paymentMethod,
+      installments,
+      shippingMethod,
+      shippingCents,
+      subtotalCents,
+      pixDiscountCents,
+      totalCents,
+      items: resolvedItems,
+      address,
+      status: 'pending_payment',
+      mode,
+      checkoutUrl,
+      createdAt: new Date().toISOString(),
+    };
+
+    orders.set(orderNsu, order);
+
+    res.json({
+      mode,
+      checkoutUrl: checkoutUrl || null,
+      order,
+      ...(mode === 'sandbox'
+        ? {
+            sandboxPixCode: `00020126580014BR.GOV.BCB.PIX0136kenzza.infinitepay.${orderNsu}5204000053039865406${(
+              totalCents / 100
+            ).toFixed(2)}5802BR5924KENZZA HAIR PROFESSIONAL6009SAO PAULO62070503***6304`,
+          }
+        : {}),
+    });
+  });
+
+  // 6. Verify InfinitePay Payment Status (Server-Side /payment_check)
+  app.post('/api/checkout/verify', requireAuth, async (req: AuthenticatedRequest, res) => {
+    const orderNsu = typeof req.body?.orderNsu === 'string' ? req.body.orderNsu.trim() : '';
+    const order = orders.get(orderNsu);
+
+    if (!order || order.phone !== req.userPhone) {
+      res.status(404).json({ error: 'Pedido não encontrado.' });
+      return;
+    }
+
+    if (order.status === 'paid') {
+      res.json({ paid: true, order });
+      return;
+    }
+
+    const transactionNsu =
+      typeof req.body?.transactionNsu === 'string' ? req.body.transactionNsu.trim() : '';
+    const slug = typeof req.body?.slug === 'string' ? req.body.slug.trim() : '';
+    const infinitePayHandle = process.env.INFINITEPAY_HANDLE?.trim();
+
+    if (order.mode === 'live' && infinitePayHandle && transactionNsu && slug) {
+      try {
+        const headers: Record<string, string> = {
+          'Content-Type': 'application/json',
+        };
+        if (process.env.INFINITEPAY_API_KEY?.trim()) {
+          headers['X-Api-Key'] = process.env.INFINITEPAY_API_KEY.trim();
+        }
+        const checkResp = await fetch(`${INFINITEPAY_API_BASE}/payment_check`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            handle: infinitePayHandle,
+            order_nsu: order.orderNsu,
+            transaction_nsu: transactionNsu,
+            slug,
+          }),
+        });
+
+        if (checkResp.ok) {
+          const checkData = (await checkResp.json()) as { paid?: boolean };
+          if (checkData.paid === true) {
+            order.status = 'paid';
+            order.transactionNsu = transactionNsu;
+            order.slug = slug;
+            order.paidAt = new Date().toISOString();
+            notifyOrderPaidViaWhatsApp(order);
+            res.json({ paid: true, order });
+            return;
+          }
+        }
+      } catch {
+        res.status(502).json({ error: 'Não foi possível validar o pagamento na InfinitePay.' });
+        return;
+      }
+
+      res.json({ paid: false, order });
+      return;
+    }
+
+    // Sandbox preview confirmation flow (only allowed for sandbox-created orders)
+    if (order.mode === 'sandbox' && req.body?.confirmSandbox === true) {
+      order.status = 'paid';
+      order.transactionNsu = `IP-SANDBOX-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
+      order.paidAt = new Date().toISOString();
+      notifyOrderPaidViaWhatsApp(order);
+      res.json({ paid: true, order });
+      return;
+    }
+
+    res.json({ paid: false, order });
+  });
+
+  // 7. InfinitePay Webhook Endpoint
+  app.post('/api/webhook/infinitepay', async (req, res) => {
+    const webhookSecret = process.env.INFINITEPAY_WEBHOOK_SECRET?.trim();
+    if (webhookSecret) {
+      const receivedSecret = String(req.headers['x-webhook-secret'] || '');
+      const a = Buffer.from(receivedSecret);
+      const b = Buffer.from(webhookSecret);
+      if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+        res.status(401).json({ error: 'Assinatura de webhook inválida.' });
+        return;
+      }
+    }
+
+    const orderNsu = typeof req.body?.order_nsu === 'string' ? req.body.order_nsu : '';
+    const transactionNsu =
+      typeof req.body?.transaction_nsu === 'string' ? req.body.transaction_nsu : '';
+    const slug = typeof req.body?.slug === 'string' ? req.body.slug : '';
+
+    const order = orders.get(orderNsu);
+    if (!order) {
+      res.status(200).json({ received: true });
+      return;
+    }
+
+    const infinitePayHandle = process.env.INFINITEPAY_HANDLE?.trim();
+    if (infinitePayHandle && transactionNsu && slug) {
+      try {
+        const checkResp = await fetch(`${INFINITEPAY_API_BASE}/payment_check`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            handle: infinitePayHandle,
+            order_nsu: order.orderNsu,
+            transaction_nsu: transactionNsu,
+            slug,
+          }),
+        });
+        if (checkResp.ok) {
+          const checkData = (await checkResp.json()) as { paid?: boolean };
+          if (checkData.paid === true) {
+            const wasPending = order.status !== 'paid';
+            order.status = 'paid';
+            order.transactionNsu = transactionNsu;
+            order.slug = slug;
+            order.paidAt = new Date().toISOString();
+            if (wasPending) {
+              notifyOrderPaidViaWhatsApp(order);
+            }
+          }
+        }
+      } catch {
+        // Will be retried by webhook sender
+      }
+    }
+
+    res.status(200).json({ received: true });
+  });
+
+  // 8. Authenticated User Orders
+  app.get('/api/orders', requireAuth, (req: AuthenticatedRequest, res) => {
+    const userOrders = Array.from(orders.values())
+      .filter((o) => o.phone === req.userPhone)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    res.json({ orders: userOrders });
+  });
+
+  // Vite middleware in development, static dist in production
+  const isProd = process.env.NODE_ENV === 'production';
+  if (!isProd) {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distPath = path.resolve(__dirname, 'dist');
+    app.use(express.static(distPath));
+    app.get('*', (_req, res) => {
+      res.sendFile(path.join(distPath, 'index.html'));
+    });
+  }
+
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`K'enzza server listening on http://0.0.0.0:${PORT}`);
+  });
+}
+
+createServer().catch((err) => {
+  console.error('Failed to start server:', err);
+  process.exit(1);
+});
