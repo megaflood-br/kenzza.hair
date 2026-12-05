@@ -62,6 +62,13 @@ export function ExpressCheckout({
   const pixDiscountRate = settings?.pixDiscountRate ?? PIX_DISCOUNT_RATE;
   const freeThresholdCents =
     settings?.freeShippingThresholdCents ?? FREE_SHIPPING_THRESHOLD_CENTS;
+  const maxInstallments = settings?.maxInstallments ?? MAX_INSTALLMENTS;
+  const enablePix = settings?.enablePix ?? true;
+  const enableCreditCard = settings?.enableCreditCard ?? true;
+  const enableWhatsapp = settings?.enableWhatsapp ?? true;
+  const enableSms = settings?.enableSms ?? true;
+  const basePacCents = settings?.pacPriceCents ?? 1890;
+  const baseSedexCents = settings?.sedexPriceCents ?? 3190;
 
   const [customerName, setCustomerName] = useState(user?.name || '');
   const [customerDocument, setCustomerDocument] = useState(
@@ -84,10 +91,24 @@ export function ExpressCheckout({
   const [shippingMethod, setShippingMethod] = useState<'free' | 'pac' | 'sedex'>('pac');
 
   // Payment state
-  const [paymentMethod, setPaymentMethod] = useState<'pix' | 'credit_card'>('pix');
-  const [installments, setInstallments] = useState(3);
+  const [paymentMethod, setPaymentMethod] = useState<'pix' | 'credit_card'>(
+    enablePix ? 'pix' : 'credit_card'
+  );
+  const [installments, setInstallments] = useState(() => Math.min(3, maxInstallments));
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!enablePix && enableCreditCard && paymentMethod === 'pix') {
+      setPaymentMethod('credit_card');
+    } else if (!enableCreditCard && enablePix && paymentMethod === 'credit_card') {
+      setPaymentMethod('pix');
+    }
+  }, [enablePix, enableCreditCard, paymentMethod]);
+
+  useEffect(() => {
+    setInstallments((prev) => Math.min(prev, maxInstallments));
+  }, [maxInstallments]);
 
   // Created order & InfinitePay handoff
   const [pendingOrder, setPendingOrder] = useState<OrderRecord | null>(null);
@@ -128,7 +149,7 @@ export function ExpressCheckout({
       : shippingQuote.pac.priceCents
     : qualifiesFree
     ? 0
-    : 1890;
+    : basePacCents;
 
   const pixDiscountCents =
     paymentMethod === 'pix' ? Math.round(subtotalCents * pixDiscountRate) : 0;
@@ -204,7 +225,7 @@ export function ExpressCheckout({
           customerDocument,
           accountType: accountProfile,
           paymentMethod,
-          installments,
+          installments: Math.min(installments, maxInstallments),
           shippingMethod,
           address: {
             cep,
@@ -434,8 +455,11 @@ export function ExpressCheckout({
                 <strong className="font-semibold text-[#7A5C24]">
                   Ambiente de demonstração InfinitePay:
                 </strong>{' '}
-                Configure <code className="font-mono text-[#111113]">INFINITEPAY_HANDLE</code> nos
-                Segredos do ambiente para gerar links reais em{' '}
+                Configure sua InfiniteTag no{' '}
+                <strong className="font-semibold text-[#111113]">
+                  Painel Admin (/admin → InfinitePay & WhatsApp)
+                </strong>{' '}
+                para gerar links reais em{' '}
                 <code className="font-mono text-[#111113]">api.checkout.infinitepay.io/links</code>.
                 Abaixo você pode testar o fluxo completo de confirmação.
               </div>
@@ -561,6 +585,8 @@ export function ExpressCheckout({
                   defaultProfile={accountProfile}
                   onAuthenticated={onAuthenticated}
                   compact
+                  enableWhatsapp={enableWhatsapp}
+                  enableSms={enableSms}
                 />
               </div>
             ) : (
@@ -593,7 +619,7 @@ export function ExpressCheckout({
                           : 'text-[#52525B] hover:text-[#111113]'
                       }`}
                     >
-                      Salão Pro (-25%)
+                      Salão Pro (-{Math.round(proDiscountRate * 100)}%)
                     </button>
                   </div>
                 </div>
@@ -794,7 +820,7 @@ export function ExpressCheckout({
                 <span className="text-xs font-bold text-[#15803D] tabular-nums">
                   {qualifiesFree
                     ? 'Grátis'
-                    : formatBRL(shippingQuote?.pac.priceCents ?? 1890)}
+                    : formatBRL(shippingQuote?.pac.priceCents ?? basePacCents)}
                 </span>
               </button>
 
@@ -816,7 +842,7 @@ export function ExpressCheckout({
                   </span>
                 </div>
                 <span className="text-xs font-bold text-[#111113] tabular-nums">
-                  {formatBRL(shippingQuote?.sedex.priceCents ?? 3190)}
+                  {formatBRL(shippingQuote?.sedex.priceCents ?? baseSedexCents)}
                 </span>
               </button>
             </div>
@@ -832,65 +858,71 @@ export function ExpressCheckout({
             </p>
 
             <div className="mt-5 grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <button
-                type="button"
-                onClick={() => setPaymentMethod('pix')}
-                className={`rounded-xl border p-4 text-left transition-colors ${
-                  paymentMethod === 'pix'
-                    ? 'border-[#111113] bg-white'
-                    : 'border-[#E6E3DD] bg-transparent hover:border-[#C7C2B8]'
-                }`}
-              >
-                <div className="flex items-center justify-between">
-                  <span className="inline-flex items-center gap-2 text-sm font-semibold text-[#111113]">
-                    <QrCode className="h-4 w-4 text-[#15803D]" />
-                    Pix InfinitePay
-                  </span>
-                  <span className="text-xs font-semibold text-[#15803D]">5% OFF</span>
-                </div>
-                <p className="mt-1.5 text-xs text-[#52525B] tabular-nums">
-                  Aprovação em segundos ·{' '}
-                  <strong className="text-[#111113]">
-                    {formatBRL(
-                      Math.max(
-                        100,
-                        subtotalCents -
-                          Math.round(subtotalCents * PIX_DISCOUNT_RATE) +
-                          activeShippingCents
-                      )
-                    )}
-                  </strong>
-                </p>
-              </button>
+              {enablePix && (
+                <button
+                  type="button"
+                  onClick={() => setPaymentMethod('pix')}
+                  className={`rounded-xl border p-4 text-left transition-colors ${
+                    paymentMethod === 'pix'
+                      ? 'border-[#111113] bg-white'
+                      : 'border-[#E6E3DD] bg-transparent hover:border-[#C7C2B8]'
+                  }`}
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="inline-flex items-center gap-2 text-sm font-semibold text-[#111113]">
+                      <QrCode className="h-4 w-4 text-[#15803D]" />
+                      Pix InfinitePay
+                    </span>
+                    <span className="text-xs font-semibold text-[#15803D]">
+                      {Math.round(pixDiscountRate * 100)}% OFF
+                    </span>
+                  </div>
+                  <p className="mt-1.5 text-xs text-[#52525B] tabular-nums">
+                    Aprovação em segundos ·{' '}
+                    <strong className="text-[#111113]">
+                      {formatBRL(
+                        Math.max(
+                          100,
+                          subtotalCents -
+                            Math.round(subtotalCents * pixDiscountRate) +
+                            activeShippingCents
+                        )
+                      )}
+                    </strong>
+                  </p>
+                </button>
+              )}
 
-              <button
-                type="button"
-                onClick={() => setPaymentMethod('credit_card')}
-                className={`rounded-xl border p-4 text-left transition-colors ${
-                  paymentMethod === 'credit_card'
-                    ? 'border-[#111113] bg-white'
-                    : 'border-[#E6E3DD] bg-transparent hover:border-[#C7C2B8]'
-                }`}
-              >
-                <div className="flex items-center justify-between">
-                  <span className="inline-flex items-center gap-2 text-sm font-semibold text-[#111113]">
-                    <CreditCard className="h-4 w-4 text-[#8C6D32]" />
-                    Cartão de Crédito
-                  </span>
-                  <span className="text-xs font-medium text-[#71717A]">
-                    Até {MAX_INSTALLMENTS}x
-                  </span>
-                </div>
-                <p className="mt-1.5 text-xs text-[#52525B] tabular-nums">
-                  Sem juros via InfinitePay ·{' '}
-                  <strong className="text-[#111113]">
-                    {formatBRL(subtotalCents + activeShippingCents)}
-                  </strong>
-                </p>
-              </button>
+              {enableCreditCard && (
+                <button
+                  type="button"
+                  onClick={() => setPaymentMethod('credit_card')}
+                  className={`rounded-xl border p-4 text-left transition-colors ${
+                    paymentMethod === 'credit_card'
+                      ? 'border-[#111113] bg-white'
+                      : 'border-[#E6E3DD] bg-transparent hover:border-[#C7C2B8]'
+                  }`}
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="inline-flex items-center gap-2 text-sm font-semibold text-[#111113]">
+                      <CreditCard className="h-4 w-4 text-[#8C6D32]" />
+                      Cartão de Crédito
+                    </span>
+                    <span className="text-xs font-medium text-[#71717A]">
+                      Até {maxInstallments}x
+                    </span>
+                  </div>
+                  <p className="mt-1.5 text-xs text-[#52525B] tabular-nums">
+                    Sem juros via InfinitePay ·{' '}
+                    <strong className="text-[#111113]">
+                      {formatBRL(subtotalCents + activeShippingCents)}
+                    </strong>
+                  </p>
+                </button>
+              )}
             </div>
 
-            {paymentMethod === 'credit_card' && (
+            {paymentMethod === 'credit_card' && enableCreditCard && (
               <div className="mt-4">
                 <label
                   htmlFor="ck-installments"
@@ -900,11 +932,11 @@ export function ExpressCheckout({
                 </label>
                 <select
                   id="ck-installments"
-                  value={installments}
+                  value={Math.min(installments, maxInstallments)}
                   onChange={(e) => setInstallments(Number(e.target.value))}
                   className="mt-1.5 w-full rounded-lg border border-[#D9D5CD] bg-white px-3.5 py-2.5 text-sm text-[#111113] tabular-nums focus:border-[#111113] focus:outline-none"
                 >
-                  {Array.from({ length: MAX_INSTALLMENTS }, (_, idx) => idx + 1).map(
+                  {Array.from({ length: maxInstallments }, (_, idx) => idx + 1).map(
                     (num) => (
                       <option key={num} value={num}>
                         {num}x de{' '}
@@ -981,12 +1013,14 @@ export function ExpressCheckout({
               {accountProfile === 'professional' && (
                 <div className="flex justify-between text-[#8C6D32]">
                   <span>Tabela Salão Profissional</span>
-                  <span className="font-semibold">Aplicada (-25%)</span>
+                  <span className="font-semibold">
+                    Aplicada (-{Math.round(proDiscountRate * 100)}%)
+                  </span>
                 </div>
               )}
               {pixDiscountCents > 0 && (
                 <div className="flex justify-between text-[#15803D]">
-                  <span>Desconto Pix (5% OFF)</span>
+                  <span>Desconto Pix ({Math.round(pixDiscountRate * 100)}% OFF)</span>
                   <span className="font-semibold tabular-nums">
                     - {formatBRL(pixDiscountCents)}
                   </span>

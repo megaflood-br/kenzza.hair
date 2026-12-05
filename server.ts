@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
@@ -110,13 +111,177 @@ const otpChallenges = new Map<string, OtpChallenge>();
 const phoneOtpTimestamps = new Map<string, number[]>();
 const orders = new Map<string, OrderRecord>();
 
+// Fixed server-side persistence path for NON-SECRET operational config only
+// (never stores API keys, tokens, or passwords on disk)
+const DATA_DIR = path.resolve(__dirname, 'data');
+const STORE_CONFIG_PATH = path.resolve(DATA_DIR, 'store-config.json');
+
+interface StoreSettingsState {
+  professionalDiscountRate: number;
+  pixDiscountRate: number;
+  freeShippingThresholdCents: number;
+  pacPriceCents: number;
+  sedexPriceCents: number;
+  maxInstallments: number;
+  enablePix: boolean;
+  enableCreditCard: boolean;
+  enableWhatsapp: boolean;
+  enableSms: boolean;
+}
+
+interface IntegrationsConfigState {
+  storeName: string;
+  appUrl: string;
+  infinitePayHandle: string;
+  evolutionApiUrl: string;
+  evolutionInstanceName: string;
+  otpMessageTemplate: string;
+  paidMessageTemplate: string;
+  shippedMessageTemplate: string;
+}
+
 // Mutable live catalog & store settings (managed via /admin)
 const catalogProducts: Product[] = structuredClone(PRODUCTS);
-const storeSettings = {
+const storeSettings: StoreSettingsState = {
   professionalDiscountRate: PROFESSIONAL_DISCOUNT_RATE,
   pixDiscountRate: PIX_DISCOUNT_RATE,
   freeShippingThresholdCents: FREE_SHIPPING_THRESHOLD_CENTS,
+  pacPriceCents: 1890,
+  sedexPriceCents: 3190,
+  maxInstallments: 12,
+  enablePix: true,
+  enableCreditCard: true,
+  enableWhatsapp: true,
+  enableSms: true,
 };
+
+const integrationsConfig: IntegrationsConfigState = {
+  storeName: "K'enzza Hair Professional",
+  appUrl: process.env.APP_URL?.trim() || 'https://kenzza.hair',
+  infinitePayHandle: (process.env.INFINITEPAY_HANDLE?.trim() || '').replace(/^\$/, ''),
+  evolutionApiUrl: process.env.EVOLUTION_API_URL?.trim() || '',
+  evolutionInstanceName: process.env.EVOLUTION_INSTANCE_NAME?.trim() || '',
+  otpMessageTemplate:
+    "*{{loja}}*\n\nSeu código de acesso rápido é: *{{codigo}}*\n\nVálido por 5 minutos. Não compartilhe este código.",
+  paidMessageTemplate:
+    "*{{loja}}*\n\nPagamento confirmado para o pedido *{{pedido}}*!\nTotal pago: *{{total}}*\nEntrega: {{endereco}}\n\nSeu pedido já está em separação.",
+  shippedMessageTemplate:
+    "*{{loja}}*\n\nSeu pedido *{{pedido}}* foi enviado!\nCódigo de rastreio: *{{rastreio}}*\nDestino: {{endereco}}",
+};
+
+function loadPersistedStoreConfig(): void {
+  try {
+    if (!STORE_CONFIG_PATH.startsWith(DATA_DIR + path.sep)) return;
+    if (!fs.existsSync(STORE_CONFIG_PATH)) return;
+    const raw = fs.readFileSync(STORE_CONFIG_PATH, 'utf8');
+    const parsed = JSON.parse(raw) as {
+      settings?: Partial<StoreSettingsState>;
+      integrations?: Partial<IntegrationsConfigState>;
+      products?: Product[];
+    };
+    if (parsed.settings && typeof parsed.settings === 'object') {
+      const s = parsed.settings;
+      if (typeof s.professionalDiscountRate === 'number' && s.professionalDiscountRate >= 0 && s.professionalDiscountRate <= 0.6) {
+        storeSettings.professionalDiscountRate = s.professionalDiscountRate;
+      }
+      if (typeof s.pixDiscountRate === 'number' && s.pixDiscountRate >= 0 && s.pixDiscountRate <= 0.25) {
+        storeSettings.pixDiscountRate = s.pixDiscountRate;
+      }
+      if (Number.isInteger(s.freeShippingThresholdCents) && (s.freeShippingThresholdCents as number) >= 0) {
+        storeSettings.freeShippingThresholdCents = s.freeShippingThresholdCents as number;
+      }
+      if (Number.isInteger(s.pacPriceCents) && (s.pacPriceCents as number) >= 0) {
+        storeSettings.pacPriceCents = s.pacPriceCents as number;
+      }
+      if (Number.isInteger(s.sedexPriceCents) && (s.sedexPriceCents as number) >= 0) {
+        storeSettings.sedexPriceCents = s.sedexPriceCents as number;
+      }
+      if (Number.isInteger(s.maxInstallments) && (s.maxInstallments as number) >= 1 && (s.maxInstallments as number) <= 12) {
+        storeSettings.maxInstallments = s.maxInstallments as number;
+      }
+      if (typeof s.enablePix === 'boolean') storeSettings.enablePix = s.enablePix;
+      if (typeof s.enableCreditCard === 'boolean') storeSettings.enableCreditCard = s.enableCreditCard;
+      if (!storeSettings.enablePix && !storeSettings.enableCreditCard) storeSettings.enablePix = true;
+      if (typeof s.enableWhatsapp === 'boolean') storeSettings.enableWhatsapp = s.enableWhatsapp;
+      if (typeof s.enableSms === 'boolean') storeSettings.enableSms = s.enableSms;
+      if (!storeSettings.enableWhatsapp && !storeSettings.enableSms) storeSettings.enableWhatsapp = true;
+    }
+    if (parsed.integrations && typeof parsed.integrations === 'object') {
+      if (typeof parsed.integrations.storeName === 'string') {
+        integrationsConfig.storeName = parsed.integrations.storeName.slice(0, 80);
+      }
+      if (typeof parsed.integrations.appUrl === 'string') {
+        integrationsConfig.appUrl = parsed.integrations.appUrl.slice(0, 200);
+      }
+      if (typeof parsed.integrations.infinitePayHandle === 'string') {
+        integrationsConfig.infinitePayHandle = parsed.integrations.infinitePayHandle
+          .replace(/^\$/, '')
+          .slice(0, 50);
+      }
+      if (typeof parsed.integrations.evolutionApiUrl === 'string') {
+        integrationsConfig.evolutionApiUrl = parsed.integrations.evolutionApiUrl.slice(0, 240);
+      }
+      if (typeof parsed.integrations.evolutionInstanceName === 'string') {
+        integrationsConfig.evolutionInstanceName =
+          parsed.integrations.evolutionInstanceName.slice(0, 80);
+      }
+      if (typeof parsed.integrations.otpMessageTemplate === 'string') {
+        integrationsConfig.otpMessageTemplate =
+          parsed.integrations.otpMessageTemplate.slice(0, 500);
+      }
+      if (typeof parsed.integrations.paidMessageTemplate === 'string') {
+        integrationsConfig.paidMessageTemplate =
+          parsed.integrations.paidMessageTemplate.slice(0, 500);
+      }
+      if (typeof parsed.integrations.shippedMessageTemplate === 'string') {
+        integrationsConfig.shippedMessageTemplate =
+          parsed.integrations.shippedMessageTemplate.slice(0, 500);
+      }
+    }
+    if (Array.isArray(parsed.products) && parsed.products.length > 0) {
+      catalogProducts.splice(0, catalogProducts.length, ...parsed.products);
+    }
+  } catch {
+    // Fall back gracefully to default config if file is unreadable
+  }
+}
+
+function savePersistedStoreConfig(): void {
+  try {
+    if (!STORE_CONFIG_PATH.startsWith(DATA_DIR + path.sep)) return;
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    // Explicitly whitelist ONLY non-secret operational fields
+    const payload = {
+      settings: storeSettings,
+      integrations: {
+        storeName: integrationsConfig.storeName,
+        appUrl: integrationsConfig.appUrl,
+        infinitePayHandle: integrationsConfig.infinitePayHandle,
+        evolutionApiUrl: integrationsConfig.evolutionApiUrl,
+        evolutionInstanceName: integrationsConfig.evolutionInstanceName,
+        otpMessageTemplate: integrationsConfig.otpMessageTemplate,
+        paidMessageTemplate: integrationsConfig.paidMessageTemplate,
+        shippedMessageTemplate: integrationsConfig.shippedMessageTemplate,
+      },
+      products: catalogProducts,
+    };
+    fs.writeFileSync(STORE_CONFIG_PATH, JSON.stringify(payload, null, 2), 'utf8');
+  } catch {
+    // Non-fatal in read-only sandboxes
+  }
+}
+
+loadPersistedStoreConfig();
+
+function getActiveInfinitePayHandle(): string {
+  const fromAdmin = integrationsConfig.infinitePayHandle.trim().replace(/^\$/, '');
+  if (fromAdmin) return fromAdmin;
+  return (process.env.INFINITEPAY_HANDLE?.trim() || '').replace(/^\$/, '');
+}
+
+function renderTemplate(template: string, vars: Record<string, string>): string {
+  return template.replace(/\{\{(\w+)\}\}/g, (_match, key: string) => vars[key] ?? '');
+}
 
 // Admin credential state (.env ADMIN_PASSWORD always takes priority)
 let claimedAdminCredential: { salt: string; hash: string } | null = null;
@@ -322,8 +487,11 @@ function getEvolutionConfig(): {
   instanceName: string;
   apiKey: string;
 } | null {
-  const rawUrl = process.env.EVOLUTION_API_URL?.trim();
-  const instanceName = process.env.EVOLUTION_INSTANCE_NAME?.trim();
+  const rawUrl =
+    integrationsConfig.evolutionApiUrl.trim() || process.env.EVOLUTION_API_URL?.trim();
+  const instanceName =
+    integrationsConfig.evolutionInstanceName.trim() ||
+    process.env.EVOLUTION_INSTANCE_NAME?.trim();
   const apiKey = process.env.EVOLUTION_API_KEY?.trim();
 
   if (!rawUrl || !instanceName || !apiKey) return null;
@@ -373,15 +541,12 @@ async function sendEvolutionWhatsAppText(phone: string, text: string): Promise<b
 
 function notifyOrderPaidViaWhatsApp(order: OrderRecord): void {
   if (!getEvolutionConfig()) return;
-  const msg = [
-    `*K'enzza Hair Professional*`,
-    ``,
-    `Pagamento confirmado para o pedido *${order.orderNsu}*!`,
-    `Total pago: *${formatBRL(order.totalCents)}*`,
-    `Entrega: ${order.address.street}, ${order.address.number} — ${order.address.city}/${order.address.state}`,
-    ``,
-    `Seu pedido já está em separação. Assim que postado, enviaremos o código de rastreio por aqui.`,
-  ].join('\n');
+  const msg = renderTemplate(integrationsConfig.paidMessageTemplate, {
+    loja: integrationsConfig.storeName,
+    pedido: order.orderNsu,
+    total: formatBRL(order.totalCents),
+    endereco: `${order.address.street}, ${order.address.number} — ${order.address.city}/${order.address.state}`,
+  });
 
   void sendEvolutionWhatsAppText(order.phone, msg);
 }
@@ -398,13 +563,10 @@ async function dispatchExternalOtp(
 
   if (channel === 'whatsapp') {
     if (getEvolutionConfig()) {
-      const text = [
-        `*K'enzza Hair Professional*`,
-        ``,
-        `Seu código de acesso rápido é: *${code}*`,
-        ``,
-        `Válido por 5 minutos. Não compartilhe este código com terceiros.`,
-      ].join('\n');
+      const text = renderTemplate(integrationsConfig.otpMessageTemplate, {
+        loja: integrationsConfig.storeName,
+        codigo: code,
+      });
       const ok = await sendEvolutionWhatsAppText(phone, text);
       return {
         status: ok ? 'delivered' : 'provider_error',
@@ -423,7 +585,7 @@ async function dispatchExternalOtp(
         const form = new URLSearchParams({
           To: e164,
           From: fromNumber,
-          Body: `K'enzza (kenzza.com.br): seu código de verificação é ${code}. Expira em 5 min.`,
+          Body: `${integrationsConfig.storeName}: seu código de verificação é ${code}. Expira em 5 min.`,
         });
         const response = await fetch(
           `https://api.twilio.com/2010-04-01/Accounts/${encodeURIComponent(sid)}/Messages.json`,
@@ -451,17 +613,12 @@ async function dispatchExternalOtp(
 
 function notifyOrderShippedViaWhatsApp(order: OrderRecord): void {
   if (!getEvolutionConfig()) return;
-  const msg = [
-    `*K'enzza Hair Professional*`,
-    ``,
-    `Seu pedido *${order.orderNsu}* foi enviado!`,
-    order.trackingCode ? `Código de rastreio: *${order.trackingCode}*` : '',
-    `Destino: ${order.address.city}/${order.address.state}`,
-    ``,
-    `Obrigado por comprar na K'enzza.`,
-  ]
-    .filter(Boolean)
-    .join('\n');
+  const msg = renderTemplate(integrationsConfig.shippedMessageTemplate, {
+    loja: integrationsConfig.storeName,
+    pedido: order.orderNsu,
+    rastreio: order.trackingCode || 'Em atualização',
+    endereco: `${order.address.city}/${order.address.state}`,
+  });
 
   void sendEvolutionWhatsAppText(order.phone, msg);
 }
@@ -469,8 +626,12 @@ function notifyOrderShippedViaWhatsApp(order: OrderRecord): void {
 function calculateShippingOptions(cepDigits: string, subtotalCents: number) {
   const regionDigit = Number(cepDigits[0] || '0');
   const isSoutheast = regionDigit >= 0 && regionDigit <= 3;
-  const pacCents = isSoutheast ? 1890 : 2790;
-  const sedexCents = isSoutheast ? 3190 : 4690;
+  const pacCents = isSoutheast
+    ? storeSettings.pacPriceCents
+    : Math.round(storeSettings.pacPriceCents * 1.45);
+  const sedexCents = isSoutheast
+    ? storeSettings.sedexPriceCents
+    : Math.round(storeSettings.sedexPriceCents * 1.45);
   const qualifiesFree = subtotalCents >= storeSettings.freeShippingThresholdCents;
 
   return {
@@ -499,7 +660,7 @@ function calculateShippingOptions(cepDigits: string, subtotalCents: number) {
 }
 
 function getSafeBaseUrl(req: Request): string {
-  const configured = process.env.APP_URL?.trim();
+  const configured = integrationsConfig.appUrl.trim() || process.env.APP_URL?.trim();
   if (configured && configured.startsWith('https://')) {
     return configured.replace(/\/+$/, '');
   }
@@ -526,8 +687,11 @@ async function createServer() {
   // Safe integration status (booleans only, never secrets)
   app.get('/api/config/integrations', (_req, res) => {
     res.json({
-      infinitePayConfigured: Boolean(process.env.INFINITEPAY_HANDLE?.trim()),
+      infinitePayConfigured: Boolean(getActiveInfinitePayHandle()),
+      infinitePayApiKeyInEnv: Boolean(process.env.INFINITEPAY_API_KEY?.trim()),
+      infinitePayWebhookSecretInEnv: Boolean(process.env.INFINITEPAY_WEBHOOK_SECRET?.trim()),
       whatsappConfigured: Boolean(getEvolutionConfig()),
+      evolutionApiKeyInEnv: Boolean(process.env.EVOLUTION_API_KEY?.trim()),
       whatsappProvider: 'evolution_api',
       smsConfigured: Boolean(
         process.env.TWILIO_ACCOUNT_SID?.trim() &&
@@ -652,9 +816,16 @@ async function createServer() {
         productsCount: catalogProducts.length,
       },
       settings: storeSettings,
+      integrationsConfig: {
+        ...integrationsConfig,
+        infinitePayHandle: getActiveInfinitePayHandle(),
+      },
       integrations: {
-        infinitePayConfigured: Boolean(process.env.INFINITEPAY_HANDLE?.trim()),
+        infinitePayConfigured: Boolean(getActiveInfinitePayHandle()),
+        infinitePayApiKeyInEnv: Boolean(process.env.INFINITEPAY_API_KEY?.trim()),
+        infinitePayWebhookSecretInEnv: Boolean(process.env.INFINITEPAY_WEBHOOK_SECRET?.trim()),
         whatsappConfigured: Boolean(getEvolutionConfig()),
+        evolutionApiKeyInEnv: Boolean(process.env.EVOLUTION_API_KEY?.trim()),
         whatsappProvider: 'evolution_api',
         smsConfigured: Boolean(
           process.env.TWILIO_ACCOUNT_SID?.trim() &&
@@ -779,6 +950,7 @@ async function createServer() {
         found.variant.inStock = req.body.inStock;
       }
 
+      savePersistedStoreConfig();
       res.json({ product: found.product, variant: found.variant });
     }
   );
@@ -857,6 +1029,7 @@ async function createServer() {
     };
 
     catalogProducts.unshift(newProduct);
+    savePersistedStoreConfig();
     res.status(201).json({ product: newProduct });
   });
 
@@ -885,8 +1058,179 @@ async function createServer() {
       }
       storeSettings.freeShippingThresholdCents = cents;
     }
+    if (req.body?.pacPriceCents !== undefined) {
+      const cents = Number(req.body.pacPriceCents);
+      if (!Number.isInteger(cents) || cents < 0 || cents > 500_00) {
+        res.status(400).json({ error: 'Valor de frete PAC inválido.' });
+        return;
+      }
+      storeSettings.pacPriceCents = cents;
+    }
+    if (req.body?.sedexPriceCents !== undefined) {
+      const cents = Number(req.body.sedexPriceCents);
+      if (!Number.isInteger(cents) || cents < 0 || cents > 500_00) {
+        res.status(400).json({ error: 'Valor de frete SEDEX inválido.' });
+        return;
+      }
+      storeSettings.sedexPriceCents = cents;
+    }
+    if (req.body?.maxInstallments !== undefined) {
+      const maxInst = Number(req.body.maxInstallments);
+      if (!Number.isInteger(maxInst) || maxInst < 1 || maxInst > 12) {
+        res.status(400).json({ error: 'Parcelamento máximo deve ser entre 1 e 12.' });
+        return;
+      }
+      storeSettings.maxInstallments = maxInst;
+    }
+    if (typeof req.body?.enablePix === 'boolean') {
+      storeSettings.enablePix = req.body.enablePix;
+    }
+    if (typeof req.body?.enableCreditCard === 'boolean') {
+      storeSettings.enableCreditCard = req.body.enableCreditCard;
+    }
+    if (!storeSettings.enablePix && !storeSettings.enableCreditCard) {
+      storeSettings.enablePix = true;
+    }
+    if (typeof req.body?.enableWhatsapp === 'boolean') {
+      storeSettings.enableWhatsapp = req.body.enableWhatsapp;
+    }
+    if (typeof req.body?.enableSms === 'boolean') {
+      storeSettings.enableSms = req.body.enableSms;
+    }
+    if (!storeSettings.enableWhatsapp && !storeSettings.enableSms) {
+      storeSettings.enableWhatsapp = true;
+    }
 
+    savePersistedStoreConfig();
     res.json({ settings: storeSettings });
+  });
+
+  // Update non-secret operational integration settings (InfinitePay Handle, Evolution URL/Instance, Templates)
+  app.patch('/api/admin/integrations', requireAdmin, (req, res) => {
+    if (typeof req.body?.storeName === 'string') {
+      const cleaned = req.body.storeName.trim().slice(0, 80);
+      if (cleaned.length >= 2) integrationsConfig.storeName = cleaned;
+    }
+
+    if (typeof req.body?.appUrl === 'string') {
+      const raw = req.body.appUrl.trim();
+      if (raw) {
+        if (!isSafeHttpsUrl(raw)) {
+          res.status(400).json({ error: 'A URL da loja deve começar com https://.' });
+          return;
+        }
+        const parsed = new URL(raw);
+        if (isPrivateOrLoopbackHost(parsed.hostname)) {
+          res.status(400).json({ error: 'Informe um domínio público válido para a loja.' });
+          return;
+        }
+        integrationsConfig.appUrl = raw.replace(/\/+$/, '');
+      }
+    }
+
+    if (typeof req.body?.infinitePayHandle === 'string') {
+      const handle = req.body.infinitePayHandle.trim().replace(/^\$/, '');
+      if (handle && !/^[a-zA-Z0-9._-]{2,50}$/.test(handle)) {
+        res.status(400).json({
+          error: 'InfiniteTag inválida. Use apenas letras, números, ponto, hífen ou underline (sem $).',
+        });
+        return;
+      }
+      integrationsConfig.infinitePayHandle = handle;
+    }
+
+    if (typeof req.body?.evolutionApiUrl === 'string') {
+      const rawEvo = req.body.evolutionApiUrl.trim();
+      if (!rawEvo) {
+        integrationsConfig.evolutionApiUrl = '';
+      } else {
+        try {
+          const parsed = new URL(rawEvo);
+          if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+            res.status(400).json({ error: 'URL da Evolution API deve usar https:// ou http://.' });
+            return;
+          }
+          if (isPrivateOrLoopbackHost(parsed.hostname)) {
+            res.status(400).json({ error: 'URL da Evolution API não pode apontar para endereço local/privado.' });
+            return;
+          }
+          integrationsConfig.evolutionApiUrl = `${parsed.origin}${parsed.pathname}`.replace(/\/+$/, '');
+        } catch {
+          res.status(400).json({ error: 'URL da Evolution API inválida.' });
+          return;
+        }
+      }
+    }
+
+    if (typeof req.body?.evolutionInstanceName === 'string') {
+      const inst = req.body.evolutionInstanceName.trim();
+      if (inst && !/^[a-zA-Z0-9._-]{1,80}$/.test(inst)) {
+        res.status(400).json({
+          error: 'Nome da instância Evolution inválido (use letras, números, hífen ou underline).',
+        });
+        return;
+      }
+      integrationsConfig.evolutionInstanceName = inst;
+    }
+
+    if (typeof req.body?.otpMessageTemplate === 'string') {
+      integrationsConfig.otpMessageTemplate = req.body.otpMessageTemplate.trim().slice(0, 500);
+    }
+    if (typeof req.body?.paidMessageTemplate === 'string') {
+      integrationsConfig.paidMessageTemplate = req.body.paidMessageTemplate.trim().slice(0, 500);
+    }
+    if (typeof req.body?.shippedMessageTemplate === 'string') {
+      integrationsConfig.shippedMessageTemplate =
+        req.body.shippedMessageTemplate.trim().slice(0, 500);
+    }
+
+    savePersistedStoreConfig();
+    res.json({
+      integrationsConfig: {
+        ...integrationsConfig,
+        infinitePayHandle: getActiveInfinitePayHandle(),
+      },
+      integrations: {
+        infinitePayConfigured: Boolean(getActiveInfinitePayHandle()),
+        infinitePayApiKeyInEnv: Boolean(process.env.INFINITEPAY_API_KEY?.trim()),
+        infinitePayWebhookSecretInEnv: Boolean(process.env.INFINITEPAY_WEBHOOK_SECRET?.trim()),
+        whatsappConfigured: Boolean(getEvolutionConfig()),
+        evolutionApiKeyInEnv: Boolean(process.env.EVOLUTION_API_KEY?.trim()),
+        whatsappProvider: 'evolution_api',
+        smsConfigured: Boolean(
+          process.env.TWILIO_ACCOUNT_SID?.trim() &&
+            process.env.TWILIO_AUTH_TOKEN?.trim() &&
+            process.env.TWILIO_FROM_NUMBER?.trim()
+        ),
+        adminPasswordFromEnv: isEnvAdminPasswordSet(),
+      },
+    });
+  });
+
+  app.post('/api/admin/integrations/test-evolution', requireAdmin, async (req, res) => {
+    const phone = normalizeBrPhone(req.body?.phone);
+    if (!phone) {
+      res.status(400).json({ error: 'Informe um número brasileiro com DDD para o teste.' });
+      return;
+    }
+    if (!getEvolutionConfig()) {
+      res.status(400).json({
+        error:
+          'Configure URL e instância da Evolution API acima e adicione EVOLUTION_API_KEY no .env do servidor.',
+      });
+      return;
+    }
+    const ok = await sendEvolutionWhatsAppText(
+      phone,
+      `*${integrationsConfig.storeName}*\n\nConexão com a Evolution API verificada com sucesso pelo Painel Admin.`
+    );
+    if (!ok) {
+      res.status(502).json({
+        error: 'A Evolution API recusou ou não respondeu ao envio. Confira URL, instância e EVOLUTION_API_KEY.',
+      });
+      return;
+    }
+    res.json({ ok: true });
   });
 
   // 1. Request Passwordless OTP via WhatsApp or SMS
@@ -896,6 +1240,15 @@ async function createServer() {
 
     if (!phone) {
       res.status(400).json({ error: 'Informe um número de celular brasileiro válido com DDD.' });
+      return;
+    }
+
+    if (channel === 'whatsapp' && !storeSettings.enableWhatsapp) {
+      res.status(400).json({ error: 'O login por WhatsApp está desativado nas configurações da loja.' });
+      return;
+    }
+    if (channel === 'sms' && !storeSettings.enableSms) {
+      res.status(400).json({ error: 'O login por SMS está desativado nas configurações da loja.' });
       return;
     }
 
@@ -1173,11 +1526,22 @@ async function createServer() {
       req.body?.accountType === 'professional' ? 'professional' : 'consumer';
     const paymentMethod: 'pix' | 'credit_card' =
       req.body?.paymentMethod === 'credit_card' ? 'credit_card' : 'pix';
+    if (paymentMethod === 'pix' && !storeSettings.enablePix) {
+      res.status(400).json({ error: 'O pagamento via Pix está desativado no momento.' });
+      return;
+    }
+    if (paymentMethod === 'credit_card' && !storeSettings.enableCreditCard) {
+      res.status(400).json({ error: 'O pagamento via cartão de crédito está desativado no momento.' });
+      return;
+    }
     const rawInstallments = Number(req.body?.installments || 1);
     const installments =
       paymentMethod === 'pix'
         ? 1
-        : Math.min(12, Math.max(1, Number.isFinite(rawInstallments) ? Math.floor(rawInstallments) : 1));
+        : Math.min(
+            storeSettings.maxInstallments,
+            Math.max(1, Number.isFinite(rawInstallments) ? Math.floor(rawInstallments) : 1)
+          );
 
     if (customerName.length < 2) {
       res.status(400).json({ error: 'Informe seu nome completo ou razão social.' });
@@ -1276,7 +1640,7 @@ async function createServer() {
       .toUpperCase()}`;
 
     const baseUrl = getSafeBaseUrl(req);
-    const infinitePayHandle = process.env.INFINITEPAY_HANDLE?.trim();
+    const infinitePayHandle = getActiveInfinitePayHandle();
     const infinitePayApiKey = process.env.INFINITEPAY_API_KEY?.trim();
 
     // Build InfinitePay Checkout Integrated payload (values in centavos)
@@ -1402,7 +1766,7 @@ async function createServer() {
     const transactionNsu =
       typeof req.body?.transactionNsu === 'string' ? req.body.transactionNsu.trim() : '';
     const slug = typeof req.body?.slug === 'string' ? req.body.slug.trim() : '';
-    const infinitePayHandle = process.env.INFINITEPAY_HANDLE?.trim();
+    const infinitePayHandle = getActiveInfinitePayHandle();
 
     if (order.mode === 'live' && infinitePayHandle && transactionNsu && slug) {
       try {
@@ -1481,7 +1845,7 @@ async function createServer() {
       return;
     }
 
-    const infinitePayHandle = process.env.INFINITEPAY_HANDLE?.trim();
+    const infinitePayHandle = getActiveInfinitePayHandle();
     if (infinitePayHandle && transactionNsu && slug) {
       try {
         const checkResp = await fetch(`${INFINITEPAY_API_BASE}/payment_check`, {

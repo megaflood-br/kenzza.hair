@@ -87,11 +87,32 @@ export interface StoreSettings {
   professionalDiscountRate: number;
   pixDiscountRate: number;
   freeShippingThresholdCents: number;
+  pacPriceCents: number;
+  sedexPriceCents: number;
+  maxInstallments: number;
+  enablePix: boolean;
+  enableCreditCard: boolean;
+  enableWhatsapp: boolean;
+  enableSms: boolean;
+}
+
+export interface AdminIntegrationsConfig {
+  storeName: string;
+  appUrl: string;
+  infinitePayHandle: string;
+  evolutionApiUrl: string;
+  evolutionInstanceName: string;
+  otpMessageTemplate: string;
+  paidMessageTemplate: string;
+  shippedMessageTemplate: string;
 }
 
 export interface IntegrationStatus {
   infinitePayConfigured: boolean;
+  infinitePayApiKeyInEnv: boolean;
+  infinitePayWebhookSecretInEnv: boolean;
   whatsappConfigured: boolean;
+  evolutionApiKeyInEnv: boolean;
   whatsappProvider?: string;
   smsConfigured: boolean;
   adminPasswordFromEnv?: boolean;

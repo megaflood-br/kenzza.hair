@@ -7,6 +7,8 @@ interface OtpAuthPanelProps {
   defaultProfile: AccountProfileType;
   onAuthenticated: (token: string, user: UserProfile) => void;
   compact?: boolean;
+  enableWhatsapp?: boolean;
+  enableSms?: boolean;
 }
 
 interface ChallengeState {
@@ -21,9 +23,13 @@ export function OtpAuthPanel({
   defaultProfile,
   onAuthenticated,
   compact = false,
+  enableWhatsapp = true,
+  enableSms = true,
 }: OtpAuthPanelProps) {
   const [phone, setPhone] = useState('');
-  const [channel, setChannel] = useState<'whatsapp' | 'sms'>('whatsapp');
+  const [channel, setChannel] = useState<'whatsapp' | 'sms'>(
+    enableWhatsapp ? 'whatsapp' : 'sms'
+  );
   const [accountType, setAccountType] = useState<AccountProfileType>(defaultProfile);
   const [challenge, setChallenge] = useState<ChallengeState | null>(null);
   const [digits, setDigits] = useState<string[]>(['', '', '', '', '', '']);
@@ -193,37 +199,39 @@ export function OtpAuthPanel({
         )}
 
         {/* Canal de envio */}
-        <div className="space-y-2">
-          <label className="block text-xs font-medium text-[#3F3F46]">
-            Como prefere receber o código?
-          </label>
-          <div className="grid grid-cols-2 gap-2 rounded-lg bg-[#F2F0EC] p-1">
-            <button
-              type="button"
-              onClick={() => setChannel('whatsapp')}
-              className={`flex items-center justify-center gap-2 rounded-md px-3 py-2.5 text-xs font-semibold transition-all whitespace-nowrap ${
-                channel === 'whatsapp'
-                  ? 'bg-white text-[#111113] shadow-sm'
-                  : 'text-[#52525B] hover:text-[#111113]'
-              }`}
-            >
-              <MessageCircle className="h-4 w-4 text-[#15803D]" />
-              WhatsApp
-            </button>
-            <button
-              type="button"
-              onClick={() => setChannel('sms')}
-              className={`flex items-center justify-center gap-2 rounded-md px-3 py-2.5 text-xs font-semibold transition-all whitespace-nowrap ${
-                channel === 'sms'
-                  ? 'bg-white text-[#111113] shadow-sm'
-                  : 'text-[#52525B] hover:text-[#111113]'
-              }`}
-            >
-              <Smartphone className="h-4 w-4 text-[#111113]" />
-              SMS
-            </button>
+        {enableWhatsapp && enableSms && (
+          <div className="space-y-2">
+            <label className="block text-xs font-medium text-[#3F3F46]">
+              Como prefere receber o código?
+            </label>
+            <div className="grid grid-cols-2 gap-2 rounded-lg bg-[#F2F0EC] p-1">
+              <button
+                type="button"
+                onClick={() => setChannel('whatsapp')}
+                className={`flex items-center justify-center gap-2 rounded-md px-3 py-2.5 text-xs font-semibold transition-all whitespace-nowrap ${
+                  channel === 'whatsapp'
+                    ? 'bg-white text-[#111113] shadow-sm'
+                    : 'text-[#52525B] hover:text-[#111113]'
+                }`}
+              >
+                <MessageCircle className="h-4 w-4 text-[#15803D]" />
+                WhatsApp
+              </button>
+              <button
+                type="button"
+                onClick={() => setChannel('sms')}
+                className={`flex items-center justify-center gap-2 rounded-md px-3 py-2.5 text-xs font-semibold transition-all whitespace-nowrap ${
+                  channel === 'sms'
+                    ? 'bg-white text-[#111113] shadow-sm'
+                    : 'text-[#52525B] hover:text-[#111113]'
+                }`}
+              >
+                <Smartphone className="h-4 w-4 text-[#111113]" />
+                SMS
+              </button>
+            </div>
           </div>
-        </div>
+        )}
 
         {/* Telefone */}
         <div className="space-y-1.5">

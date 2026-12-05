@@ -30,6 +30,7 @@ export function ProductDetailModal({
 }: ProductDetailModalProps) {
   const proDiscountRate = settings?.professionalDiscountRate ?? PROFESSIONAL_DISCOUNT_RATE;
   const pixDiscountRate = settings?.pixDiscountRate ?? PIX_DISCOUNT_RATE;
+  const maxInstallments = settings?.maxInstallments ?? MAX_INSTALLMENTS;
   const [selectedVariantId, setSelectedVariantId] = useState(product.variants[0].id);
   const [quantity, setQuantity] = useState(1);
 
@@ -40,7 +41,7 @@ export function ProductDetailModal({
       ? Math.round(selectedVariant.priceCents * (1 - proDiscountRate))
       : selectedVariant.priceCents;
   const pixPriceCents = Math.round(unitPriceCents * (1 - pixDiscountRate));
-  const installmentCents = Math.round(unitPriceCents / MAX_INSTALLMENTS);
+  const installmentCents = Math.round(unitPriceCents / maxInstallments);
 
   return (
     <div
@@ -114,7 +115,7 @@ export function ProductDetailModal({
                   ) : null}
                   {accountProfile === 'professional' && (
                     <span className="text-xs font-semibold text-[#8C6D32]">
-                      Tabela Salão Pro (-25%)
+                      Tabela Salão Pro (-{Math.round(proDiscountRate * 100)}%)
                     </span>
                   )}
                 </div>
@@ -122,8 +123,8 @@ export function ProductDetailModal({
                   <strong className="font-semibold text-[#15803D]">
                     {formatBRL(pixPriceCents)} no Pix
                   </strong>{' '}
-                  (5% OFF via InfinitePay) ou até {MAX_INSTALLMENTS}x de{' '}
-                  {formatBRL(installmentCents)} sem juros no cartão.
+                  ({Math.round(pixDiscountRate * 100)}% OFF via InfinitePay) ou até{' '}
+                  {maxInstallments}x de {formatBRL(installmentCents)} sem juros no cartão.
                 </p>
               </div>
 
@@ -243,7 +244,7 @@ export function ProductDetailModal({
                   </span>
                   <span className="inline-flex items-center gap-1.5">
                     <CreditCard className="h-3.5 w-3.5 text-[#8C6D32]" />
-                    Pix instantâneo ou 12x cartão
+                    Pix instantâneo ou {maxInstallments}x cartão
                   </span>
                 </div>
               </div>

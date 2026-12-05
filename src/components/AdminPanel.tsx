@@ -3,14 +3,17 @@ import {
   ArrowLeft,
   Check,
   CheckCircle2,
+  CreditCard,
   KeyRound,
   LayoutDashboard,
   Lock,
   LogOut,
+  MessageCircle,
   Package,
   Plus,
   RefreshCw,
   Search,
+  Send,
   Settings,
   ShieldCheck,
   ShoppingBag,
@@ -23,11 +26,13 @@ import {
   type Product,
   type ProductCategory,
 } from '../data/catalog';
-import type {
-  AdminCustomerRecord,
-  IntegrationStatus,
-  OrderRecord,
-  StoreSettings,
+import {
+  maskBrPhone,
+  type AdminCustomerRecord,
+  type AdminIntegrationsConfig,
+  type IntegrationStatus,
+  type OrderRecord,
+  type StoreSettings,
 } from '../types/store';
 
 interface AdminPanelProps {
@@ -68,12 +73,30 @@ export function AdminPanel({ onBackToStore, onCatalogMutated }: AdminPanelProps)
     professionalDiscountRate: 0.25,
     pixDiscountRate: 0.05,
     freeShippingThresholdCents: 29900,
+    pacPriceCents: 1890,
+    sedexPriceCents: 3190,
+    maxInstallments: 12,
+    enablePix: true,
+    enableCreditCard: true,
+    enableWhatsapp: true,
+    enableSms: true,
   });
   const [integrations, setIntegrations] = useState<IntegrationStatus | null>(null);
+  const [intConfig, setIntConfig] = useState<AdminIntegrationsConfig>({
+    storeName: "K'enzza Hair Professional",
+    appUrl: 'https://kenzza.hair',
+    infinitePayHandle: '',
+    evolutionApiUrl: '',
+    evolutionInstanceName: '',
+    otpMessageTemplate: '',
+    paidMessageTemplate: '',
+    shippedMessageTemplate: '',
+  });
   const [orders, setOrders] = useState<OrderRecord[]>([]);
   const [customers, setCustomers] = useState<AdminCustomerRecord[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
   const [feedback, setFeedback] = useState<string | null>(null);
+  const [errorBanner, setErrorBanner] = useState<string | null>(null);
 
   // Filters & inline edits
   const [orderSearch, setOrderSearch] = useState('');
@@ -88,6 +111,12 @@ export function AdminPanel({ onBackToStore, onCatalogMutated }: AdminPanelProps)
   const [proDiscountInput, setProDiscountInput] = useState('25');
   const [pixDiscountInput, setPixDiscountInput] = useState('5');
   const [freeShipInput, setFreeShipInput] = useState('299.00');
+  const [pacInput, setPacInput] = useState('18.90');
+  const [sedexInput, setSedexInput] = useState('31.90');
+  const [maxInstallmentsInput, setMaxInstallmentsInput] = useState('12');
+
+  // Evolution live test phone
+  const [testEvoPhone, setTestEvoPhone] = useState('');
 
   // New product form
   const [showNewProductForm, setShowNewProductForm] = useState(false);
@@ -100,10 +129,16 @@ export function AdminPanel({ onBackToStore, onCatalogMutated }: AdminPanelProps)
   const [newProdDesc, setNewProdDesc] = useState('');
 
   function flash(msg: string) {
+    setErrorBanner(null);
     setFeedback(msg);
     window.setTimeout(() => {
       setFeedback((prev) => (prev === msg ? null : prev));
-    }, 3000);
+    }, 3500);
+  }
+
+  function flashError(msg: string) {
+    setFeedback(null);
+    setErrorBanner(msg);
   }
 
   useEffect(() => {
@@ -149,9 +184,15 @@ export function AdminPanel({ onBackToStore, onCatalogMutated }: AdminPanelProps)
         setMetrics(ov.metrics);
         setSettings(ov.settings);
         setIntegrations(ov.integrations);
+        if (ov.integrationsConfig) {
+          setIntConfig(ov.integrationsConfig);
+        }
         setProDiscountInput(String(Math.round(ov.settings.professionalDiscountRate * 100)));
         setPixDiscountInput(String(Math.round(ov.settings.pixDiscountRate * 100)));
         setFreeShipInput((ov.settings.freeShippingThresholdCents / 100).toFixed(2));
+        setPacInput(((ov.settings.pacPriceCents ?? 1890) / 100).toFixed(2));
+        setSedexInput(((ov.settings.sedexPriceCents ?? 3190) / 100).toFixed(2));
+        setMaxInstallmentsInput(String(ov.settings.maxInstallments ?? 12));
       }
       if (ordersResp.ok) {
         const od = await ordersResp.json();
@@ -305,7 +346,7 @@ export function AdminPanel({ onBackToStore, onCatalogMutated }: AdminPanelProps)
     const key = `${productId}:${variantId}`;
     const parsedReais = Number((priceDrafts[key] || '0').replace(',', '.'));
     if (!Number.isFinite(parsedReais) || parsedReais < 1) {
-      flash('Informe um preço válido em reais.');
+      flashError('Informe um preço válido em reais.');
       return;
     }
     const priceCents = Math.round(parsedReais * 100);
@@ -339,7 +380,7 @@ export function AdminPanel({ onBackToStore, onCatalogMutated }: AdminPanelProps)
     if (!adminToken) return;
     const parsedReais = Number(newProdPriceReais.replace(',', '.'));
     if (!newProdName.trim() || !Number.isFinite(parsedReais) || parsedReais < 1) {
-      flash('Preencha nome e preço válido para cadastrar o produto.');
+      flashError('Preencha nome e preço válido para cadastrar o produto.');
       return;
     }
     setSavingKey('new-product');
@@ -374,12 +415,19 @@ export function AdminPanel({ onBackToStore, onCatalogMutated }: AdminPanelProps)
     }
   }
 
-  async function handleSaveSettings(e: FormEvent) {
-    e.preventDefault();
+  async function handleSaveSettings(
+    e?: FormEvent,
+    overrides?: Partial<StoreSettings>
+  ) {
+    if (e) e.preventDefault();
     if (!adminToken) return;
     const proRate = Number(proDiscountInput.replace(',', '.')) / 100;
     const pixRate = Number(pixDiscountInput.replace(',', '.')) / 100;
     const freeCents = Math.round(Number(freeShipInput.replace(',', '.')) * 100);
+    const pacCents = Math.round(Number(pacInput.replace(',', '.')) * 100);
+    const sedexCents = Math.round(Number(sedexInput.replace(',', '.')) * 100);
+    const maxInst = Number(maxInstallmentsInput);
+
     setSavingKey('settings');
     try {
       const resp = await fetch('/api/admin/settings', {
@@ -392,13 +440,78 @@ export function AdminPanel({ onBackToStore, onCatalogMutated }: AdminPanelProps)
           professionalDiscountRate: proRate,
           pixDiscountRate: pixRate,
           freeShippingThresholdCents: freeCents,
+          pacPriceCents: pacCents,
+          sedexPriceCents: sedexCents,
+          maxInstallments: maxInst,
+          enablePix: overrides?.enablePix ?? settings.enablePix,
+          enableCreditCard: overrides?.enableCreditCard ?? settings.enableCreditCard,
+          enableWhatsapp: overrides?.enableWhatsapp ?? settings.enableWhatsapp,
+          enableSms: overrides?.enableSms ?? settings.enableSms,
         }),
       });
-      if (resp.ok) {
-        flash('Regras comerciais atualizadas em toda a loja.');
-        onCatalogMutated();
-        await loadAllAdminData(adminToken);
+      const data = await resp.json();
+      if (!resp.ok) {
+        flashError(data.error || 'Erro ao salvar regras comerciais.');
+        return;
       }
+      setSettings(data.settings);
+      flash('Regras de pagamento, frete e canais salvas.');
+      onCatalogMutated();
+    } finally {
+      setSavingKey(null);
+    }
+  }
+
+  async function handleSaveIntegrations(e: FormEvent) {
+    e.preventDefault();
+    if (!adminToken) return;
+    setSavingKey('integrations');
+    try {
+      const resp = await fetch('/api/admin/integrations', {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify(intConfig),
+      });
+      const data = await resp.json();
+      if (!resp.ok) {
+        flashError(data.error || 'Não foi possível salvar as configurações.');
+        return;
+      }
+      if (data.integrationsConfig) setIntConfig(data.integrationsConfig);
+      if (data.integrations) setIntegrations(data.integrations);
+      flash('Configurações InfinitePay e Evolution API salvas no servidor.');
+      onCatalogMutated();
+    } catch {
+      flashError('Falha ao salvar configurações.');
+    } finally {
+      setSavingKey(null);
+    }
+  }
+
+  async function handleTestEvolution(e: FormEvent) {
+    e.preventDefault();
+    if (!adminToken) return;
+    setSavingKey('test-evo');
+    try {
+      const resp = await fetch('/api/admin/integrations/test-evolution', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify({ phone: testEvoPhone }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) {
+        flashError(data.error || 'Falha ao enviar teste via Evolution API.');
+        return;
+      }
+      flash(`Mensagem de teste enviada via Evolution API para ${testEvoPhone}.`);
+    } catch {
+      flashError('Erro de conexão ao testar Evolution API.');
     } finally {
       setSavingKey(null);
     }
@@ -564,7 +677,7 @@ export function AdminPanel({ onBackToStore, onCatalogMutated }: AdminPanelProps)
     { id: 'orders', label: 'Pedidos', icon: ShoppingBag },
     { id: 'catalog', label: 'Produtos & Preços', icon: Package },
     { id: 'customers', label: 'Clientes & Salões', icon: Users },
-    { id: 'integrations', label: 'Integrações', icon: Settings },
+    { id: 'integrations', label: 'InfinitePay & WhatsApp', icon: Settings },
   ];
 
   const currentTabLabel =
@@ -683,6 +796,22 @@ export function AdminPanel({ onBackToStore, onCatalogMutated }: AdminPanelProps)
             </div>
           )}
 
+          {errorBanner && (
+            <div
+              role="alert"
+              className="mb-6 flex items-center justify-between gap-2 rounded-lg border border-[#FECACA] bg-[#FEF2F2] px-4 py-2.5 text-xs font-medium text-[#B91C1C]"
+            >
+              <span>{errorBanner}</span>
+              <button
+                type="button"
+                onClick={() => setErrorBanner(null)}
+                className="text-xs underline"
+              >
+                Fechar
+              </button>
+            </div>
+          )}
+
           {/* TAB: OVERVIEW */}
           {activeTab === 'overview' && (
             <div className="space-y-8">
@@ -731,16 +860,16 @@ export function AdminPanel({ onBackToStore, onCatalogMutated }: AdminPanelProps)
 
               {/* Commercial Settings Form */}
               <form
-                onSubmit={handleSaveSettings}
+                onSubmit={(e) => void handleSaveSettings(e)}
                 className="rounded-xl border border-[#E6E3DD] bg-white p-6"
               >
                 <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#F2F0EC] pb-4">
                   <div>
                     <h2 className="text-base font-semibold text-[#111113]">
-                      Regras comerciais da loja
+                      Regras comerciais, frete e parcelamento
                     </h2>
                     <p className="mt-0.5 text-xs text-[#71717A]">
-                      Alterações atualizam imediatamente o catálogo e o cálculo do checkout InfinitePay.
+                      Salvas automaticamente no servidor e aplicadas de imediato no checkout InfinitePay.
                     </p>
                   </div>
                   <button
@@ -791,6 +920,26 @@ export function AdminPanel({ onBackToStore, onCatalogMutated }: AdminPanelProps)
                   </div>
                   <div>
                     <label
+                      htmlFor="set-max-inst"
+                      className="block text-xs font-medium text-[#3F3F46]"
+                    >
+                      Parcelamento máximo (Cartão)
+                    </label>
+                    <select
+                      id="set-max-inst"
+                      value={maxInstallmentsInput}
+                      onChange={(e) => setMaxInstallmentsInput(e.target.value)}
+                      className="mt-1.5 w-full rounded-lg border border-[#D9D5CD] bg-white px-3 py-2 font-mono text-sm tabular-nums focus:border-[#111113] focus:outline-none"
+                    >
+                      {[1, 2, 3, 4, 6, 8, 10, 12].map((n) => (
+                        <option key={n} value={n}>
+                          Até {n}x sem juros
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label
                       htmlFor="set-free-ship"
                       className="block text-xs font-medium text-[#3F3F46]"
                     >
@@ -801,6 +950,36 @@ export function AdminPanel({ onBackToStore, onCatalogMutated }: AdminPanelProps)
                       type="text"
                       value={freeShipInput}
                       onChange={(e) => setFreeShipInput(e.target.value)}
+                      className="mt-1.5 w-full rounded-lg border border-[#D9D5CD] px-3 py-2 font-mono text-sm tabular-nums focus:border-[#111113] focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="set-pac"
+                      className="block text-xs font-medium text-[#3F3F46]"
+                    >
+                      Frete base PAC (R$)
+                    </label>
+                    <input
+                      id="set-pac"
+                      type="text"
+                      value={pacInput}
+                      onChange={(e) => setPacInput(e.target.value)}
+                      className="mt-1.5 w-full rounded-lg border border-[#D9D5CD] px-3 py-2 font-mono text-sm tabular-nums focus:border-[#111113] focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="set-sedex"
+                      className="block text-xs font-medium text-[#3F3F46]"
+                    >
+                      Frete base SEDEX (R$)
+                    </label>
+                    <input
+                      id="set-sedex"
+                      type="text"
+                      value={sedexInput}
+                      onChange={(e) => setSedexInput(e.target.value)}
                       className="mt-1.5 w-full rounded-lg border border-[#D9D5CD] px-3 py-2 font-mono text-sm tabular-nums focus:border-[#111113] focus:outline-none"
                     />
                   </div>
@@ -1210,65 +1389,364 @@ export function AdminPanel({ onBackToStore, onCatalogMutated }: AdminPanelProps)
             </div>
           )}
 
-          {/* TAB: INTEGRATIONS */}
+          {/* TAB: INFINITEPAY & EVOLUTION API CONFIGURATION */}
           {activeTab === 'integrations' && (
-            <div className="space-y-4">
-              <div className="rounded-xl border border-[#E6E3DD] bg-white divide-y divide-[#F2F0EC]">
-                {[
-                  {
-                    name: 'Senha do Admin (.env)',
-                    envKeys: 'ADMIN_PASSWORD',
-                    active: Boolean(integrations?.adminPasswordFromEnv),
-                    detail: integrations?.adminPasswordFromEnv
-                      ? 'Protegido via variável ADMIN_PASSWORD no servidor.'
-                      : 'Usando senha temporária de prévia — configure ADMIN_PASSWORD no .env.',
-                  },
-                  {
-                    name: 'InfinitePay Checkout Integrado',
-                    envKeys: 'INFINITEPAY_HANDLE · INFINITEPAY_API_KEY',
-                    active: Boolean(integrations?.infinitePayConfigured),
-                    detail: integrations?.infinitePayConfigured
-                      ? 'Gerando links reais em api.checkout.infinitepay.io/links.'
-                      : 'Modo simulação ativo até configurar INFINITEPAY_HANDLE no .env.',
-                  },
-                  {
-                    name: 'Evolution API (WhatsApp OTP + Rastreio)',
-                    envKeys: 'EVOLUTION_API_URL · EVOLUTION_INSTANCE_NAME · EVOLUTION_API_KEY',
-                    active: Boolean(integrations?.whatsappConfigured),
-                    detail: integrations?.whatsappConfigured
-                      ? 'Conectado à sua instância Evolution API v2.'
-                      : 'Modo prévia ativo até preencher as variáveis da Evolution API no .env.',
-                  },
-                  {
-                    name: 'Twilio SMS (Opcional)',
-                    envKeys: 'TWILIO_ACCOUNT_SID · TWILIO_AUTH_TOKEN · TWILIO_FROM_NUMBER',
-                    active: Boolean(integrations?.smsConfigured),
-                    detail: integrations?.smsConfigured
-                      ? 'Envio real de SMS habilitado.'
-                      : 'Opcional — usado apenas quando o cliente escolhe SMS no login.',
-                  },
-                ].map((item) => (
-                  <div
-                    key={item.name}
-                    className="flex flex-col justify-between gap-3 p-5 sm:flex-row sm:items-center"
+            <div className="space-y-6">
+              {/* Editable Operational Settings Form */}
+              <form
+                onSubmit={handleSaveIntegrations}
+                className="rounded-xl border border-[#E6E3DD] bg-white p-6 space-y-6"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#F2F0EC] pb-4">
+                  <div>
+                    <h2 className="text-base font-semibold text-[#111113]">
+                      Configuração InfinitePay, Evolution API & Loja
+                    </h2>
+                    <p className="mt-0.5 text-xs text-[#71717A]">
+                      Salvo permanentemente no servidor (<code className="font-mono">data/store-config.json</code>) sem precisar editar arquivos manualmente.
+                    </p>
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={savingKey === 'integrations'}
+                    className="rounded-lg bg-[#111113] px-5 py-2.5 text-xs font-semibold text-white hover:bg-[#27272A] disabled:opacity-60 whitespace-nowrap"
                   >
-                    <div>
-                      <p className="text-sm font-semibold text-[#111113]">{item.name}</p>
-                      <p className="mt-0.5 text-xs text-[#52525B]">{item.detail}</p>
-                      <p className="mt-1 font-mono text-[11px] text-[#71717A]">{item.envKeys}</p>
+                    {savingKey === 'integrations' ? 'Salvando...' : 'Salvar configurações'}
+                  </button>
+                </div>
+
+                {/* InfinitePay Section */}
+                <div className="space-y-4 border-b border-[#F2F0EC] pb-6">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-sm font-semibold text-[#111113]">
+                      <CreditCard className="h-4 w-4 text-[#8C6D32]" />
+                      <span>InfinitePay Checkout Integrado</span>
                     </div>
                     <span
-                      className={`inline-flex shrink-0 items-center gap-1.5 text-xs font-semibold ${
-                        item.active ? 'text-[#15803D]' : 'text-[#8C6D32]'
+                      className={`text-xs font-semibold ${
+                        integrations?.infinitePayConfigured ? 'text-[#15803D]' : 'text-[#8C6D32]'
                       }`}
                     >
-                      {item.active ? (
+                      {integrations?.infinitePayConfigured ? 'Ativo' : 'Informe sua InfiniteTag'}
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                    <div>
+                      <label
+                        htmlFor="cfg-ip-handle"
+                        className="block text-xs font-medium text-[#3F3F46]"
+                      >
+                        InfiniteTag / Handle (sem $)
+                      </label>
+                      <input
+                        id="cfg-ip-handle"
+                        type="text"
+                        placeholder="ex: kenzza"
+                        value={intConfig.infinitePayHandle}
+                        onChange={(e) =>
+                          setIntConfig((prev) => ({
+                            ...prev,
+                            infinitePayHandle: e.target.value,
+                          }))
+                        }
+                        className="mt-1.5 w-full rounded-lg border border-[#D9D5CD] px-3 py-2 font-mono text-xs focus:border-[#111113] focus:outline-none"
+                      />
+                    </div>
+
+                    <div>
+                      <label
+                        htmlFor="cfg-app-url"
+                        className="block text-xs font-medium text-[#3F3F46]"
+                      >
+                        Domínio da loja (Retorno / Webhook)
+                      </label>
+                      <input
+                        id="cfg-app-url"
+                        type="url"
+                        placeholder="https://kenzza.hair"
+                        value={intConfig.appUrl}
+                        onChange={(e) =>
+                          setIntConfig((prev) => ({ ...prev, appUrl: e.target.value }))
+                        }
+                        className="mt-1.5 w-full rounded-lg border border-[#D9D5CD] px-3 py-2 font-mono text-xs focus:border-[#111113] focus:outline-none"
+                      />
+                    </div>
+
+                    <div>
+                      <label
+                        htmlFor="cfg-store-name"
+                        className="block text-xs font-medium text-[#3F3F46]"
+                      >
+                        Nome da loja (mensagens)
+                      </label>
+                      <input
+                        id="cfg-store-name"
+                        type="text"
+                        value={intConfig.storeName}
+                        onChange={(e) =>
+                          setIntConfig((prev) => ({ ...prev, storeName: e.target.value }))
+                        }
+                        className="mt-1.5 w-full rounded-lg border border-[#D9D5CD] px-3 py-2 text-xs focus:border-[#111113] focus:outline-none"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Active Payment & Login Channels Toggles */}
+                  <div className="flex flex-wrap gap-3 pt-1">
+                    {(
+                      [
+                        { key: 'enablePix', label: 'Pix InfinitePay' },
+                        { key: 'enableCreditCard', label: 'Cartão de Crédito' },
+                        { key: 'enableWhatsapp', label: 'Login via WhatsApp' },
+                        { key: 'enableSms', label: 'Login via SMS' },
+                      ] as const
+                    ).map((toggle) => (
+                      <button
+                        key={toggle.key}
+                        type="button"
+                        onClick={() =>
+                          void handleSaveSettings(undefined, {
+                            [toggle.key]: !settings[toggle.key],
+                          })
+                        }
+                        className={`inline-flex items-center gap-2 rounded-lg border px-3 py-2 text-xs font-semibold transition-colors ${
+                          settings[toggle.key]
+                            ? 'border-[#111113] bg-[#111113] text-white'
+                            : 'border-[#D9D5CD] bg-white text-[#52525B]'
+                        }`}
+                      >
+                        {settings[toggle.key] ? (
+                          <Check className="h-3.5 w-3.5 text-[#C9A96E]" />
+                        ) : (
+                          <XCircle className="h-3.5 w-3.5 text-[#A1A1AA]" />
+                        )}
+                        {toggle.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Evolution API Section */}
+                <div className="space-y-4">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-sm font-semibold text-[#111113]">
+                      <MessageCircle className="h-4 w-4 text-[#15803D]" />
+                      <span>Evolution API v2 (WhatsApp OTP & Notificações)</span>
+                    </div>
+                    <span
+                      className={`text-xs font-semibold ${
+                        integrations?.whatsappConfigured ? 'text-[#15803D]' : 'text-[#8C6D32]'
+                      }`}
+                    >
+                      {integrations?.whatsappConfigured
+                        ? 'Conectado'
+                        : 'Falta URL/Instância ou EVOLUTION_API_KEY'}
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                    <div>
+                      <label
+                        htmlFor="cfg-evo-url"
+                        className="block text-xs font-medium text-[#3F3F46]"
+                      >
+                        URL da Evolution API
+                      </label>
+                      <input
+                        id="cfg-evo-url"
+                        type="url"
+                        placeholder="https://evolution.seudominio.com.br"
+                        value={intConfig.evolutionApiUrl}
+                        onChange={(e) =>
+                          setIntConfig((prev) => ({
+                            ...prev,
+                            evolutionApiUrl: e.target.value,
+                          }))
+                        }
+                        className="mt-1.5 w-full rounded-lg border border-[#D9D5CD] px-3 py-2 font-mono text-xs focus:border-[#111113] focus:outline-none"
+                      />
+                    </div>
+
+                    <div>
+                      <label
+                        htmlFor="cfg-evo-inst"
+                        className="block text-xs font-medium text-[#3F3F46]"
+                      >
+                        Nome da Instância
+                      </label>
+                      <input
+                        id="cfg-evo-inst"
+                        type="text"
+                        placeholder="ex: kenzza-whatsapp"
+                        value={intConfig.evolutionInstanceName}
+                        onChange={(e) =>
+                          setIntConfig((prev) => ({
+                            ...prev,
+                            evolutionInstanceName: e.target.value,
+                          }))
+                        }
+                        className="mt-1.5 w-full rounded-lg border border-[#D9D5CD] px-3 py-2 font-mono text-xs focus:border-[#111113] focus:outline-none"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
+                    <div>
+                      <label
+                        htmlFor="tpl-otp"
+                        className="block text-xs font-medium text-[#3F3F46]"
+                      >
+                        Mensagem de Login OTP ({'{{codigo}}'})
+                      </label>
+                      <textarea
+                        id="tpl-otp"
+                        rows={3}
+                        value={intConfig.otpMessageTemplate}
+                        onChange={(e) =>
+                          setIntConfig((prev) => ({
+                            ...prev,
+                            otpMessageTemplate: e.target.value,
+                          }))
+                        }
+                        className="mt-1.5 w-full rounded-lg border border-[#D9D5CD] p-2.5 text-xs focus:border-[#111113] focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label
+                        htmlFor="tpl-paid"
+                        className="block text-xs font-medium text-[#3F3F46]"
+                      >
+                        Mensagem Pedido Pago ({'{{pedido}}, {{total}}'})
+                      </label>
+                      <textarea
+                        id="tpl-paid"
+                        rows={3}
+                        value={intConfig.paidMessageTemplate}
+                        onChange={(e) =>
+                          setIntConfig((prev) => ({
+                            ...prev,
+                            paidMessageTemplate: e.target.value,
+                          }))
+                        }
+                        className="mt-1.5 w-full rounded-lg border border-[#D9D5CD] p-2.5 text-xs focus:border-[#111113] focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label
+                        htmlFor="tpl-ship"
+                        className="block text-xs font-medium text-[#3F3F46]"
+                      >
+                        Mensagem Rastreio ({'{{pedido}}, {{rastreio}}'})
+                      </label>
+                      <textarea
+                        id="tpl-ship"
+                        rows={3}
+                        value={intConfig.shippedMessageTemplate}
+                        onChange={(e) =>
+                          setIntConfig((prev) => ({
+                            ...prev,
+                            shippedMessageTemplate: e.target.value,
+                          }))
+                        }
+                        className="mt-1.5 w-full rounded-lg border border-[#D9D5CD] p-2.5 text-xs focus:border-[#111113] focus:outline-none"
+                      />
+                    </div>
+                  </div>
+                </div>
+              </form>
+
+              {/* Live Evolution API Test Dispatch */}
+              <form
+                onSubmit={handleTestEvolution}
+                className="flex flex-col justify-between gap-4 rounded-xl border border-[#E6E3DD] bg-white p-5 sm:flex-row sm:items-end"
+              >
+                <div className="flex-1">
+                  <p className="text-xs font-semibold text-[#111113]">
+                    Testar envio pela Evolution API
+                  </p>
+                  <p className="mt-0.5 text-xs text-[#71717A]">
+                    Dispara uma mensagem real de verificação para o WhatsApp informado abaixo.
+                  </p>
+                  <input
+                    type="tel"
+                    inputMode="numeric"
+                    placeholder="(11) 99999-9999"
+                    value={testEvoPhone}
+                    onChange={(e) => setTestEvoPhone(maskBrPhone(e.target.value))}
+                    className="mt-2.5 h-9 w-full max-w-xs rounded-lg border border-[#D9D5CD] px-3 font-mono text-xs tabular-nums focus:border-[#111113] focus:outline-none"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={savingKey === 'test-evo'}
+                  className="inline-flex h-9 items-center justify-center gap-2 rounded-lg border border-[#111113] px-4 text-xs font-semibold text-[#111113] hover:bg-[#111113] hover:text-white disabled:opacity-50 whitespace-nowrap"
+                >
+                  <Send className="h-3.5 w-3.5" />
+                  {savingKey === 'test-evo' ? 'Enviando...' : 'Enviar teste WhatsApp'}
+                </button>
+              </form>
+
+              {/* Server-Side Secret Keys Verification (Read-only security status) */}
+              <div className="rounded-xl border border-[#E6E3DD] bg-white divide-y divide-[#F2F0EC]">
+                <div className="p-5">
+                  <h3 className="text-sm font-semibold text-[#111113]">
+                    Chaves privadas protegidas no servidor (.env)
+                  </h3>
+                  <p className="mt-0.5 text-xs text-[#71717A]">
+                    Por segurança, chaves secretas de API ficam exclusivamente no arquivo{' '}
+                    <code className="font-mono text-[#111113]">.env</code> do servidor e nunca
+                    trafegam pelo navegador.
+                  </p>
+                </div>
+                {[
+                  {
+                    name: 'Senha do Admin',
+                    envKey: 'ADMIN_PASSWORD',
+                    active: Boolean(integrations?.adminPasswordFromEnv),
+                    required: 'Obrigatório em produção',
+                  },
+                  {
+                    name: 'Chave da Evolution API',
+                    envKey: 'EVOLUTION_API_KEY',
+                    active: Boolean(integrations?.evolutionApiKeyInEnv),
+                    required: 'Obrigatório para envio real no WhatsApp',
+                  },
+                  {
+                    name: 'Chave da API InfinitePay',
+                    envKey: 'INFINITEPAY_API_KEY',
+                    active: Boolean(integrations?.infinitePayApiKeyInEnv),
+                    required: 'Opcional (recursos avançados de checkout)',
+                  },
+                  {
+                    name: 'Credenciais Twilio SMS',
+                    envKey: 'TWILIO_ACCOUNT_SID · TWILIO_AUTH_TOKEN · TWILIO_FROM_NUMBER',
+                    active: Boolean(integrations?.smsConfigured),
+                    required: 'Opcional (apenas se usar login por SMS)',
+                  },
+                ].map((secret) => (
+                  <div
+                    key={secret.envKey}
+                    className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5 text-xs"
+                  >
+                    <div>
+                      <p className="font-semibold text-[#111113]">{secret.name}</p>
+                      <p className="font-mono text-[11px] text-[#71717A]">
+                        {secret.envKey} · {secret.required}
+                      </p>
+                    </div>
+                    <span
+                      className={`inline-flex items-center gap-1.5 font-semibold ${
+                        secret.active ? 'text-[#15803D]' : 'text-[#8C6D32]'
+                      }`}
+                    >
+                      {secret.active ? (
                         <>
-                          <CheckCircle2 className="h-4 w-4" /> Configurado (.env)
+                          <CheckCircle2 className="h-4 w-4" /> Carregada do .env
                         </>
                       ) : (
                         <>
-                          <Truck className="h-4 w-4" /> Pendente no .env
+                          <Truck className="h-4 w-4" /> Definir no .env
                         </>
                       )}
                     </span>

@@ -48,6 +48,13 @@ export default function App() {
     professionalDiscountRate: PROFESSIONAL_DISCOUNT_RATE,
     pixDiscountRate: PIX_DISCOUNT_RATE,
     freeShippingThresholdCents: FREE_SHIPPING_THRESHOLD_CENTS,
+    pacPriceCents: 1890,
+    sedexPriceCents: 3190,
+    maxInstallments: MAX_INSTALLMENTS,
+    enablePix: true,
+    enableCreditCard: true,
+    enableWhatsapp: true,
+    enableSms: true,
   });
 
   const [showAnnouncement, setShowAnnouncement] = useState(true);
@@ -251,7 +258,7 @@ export default function App() {
             <span className="w-6 shrink-0" aria-hidden="true" />
             <p className="truncate text-center font-medium tracking-wide tabular-nums">
               Frete grátis acima de {formatBRL(storeSettings.freeShippingThresholdCents)} ·{' '}
-              {pixDiscountPercent}% OFF no Pix ou até 12x via InfinitePay
+              {pixDiscountPercent}% OFF no Pix ou até {storeSettings.maxInstallments}x via InfinitePay
             </p>
             <button
               type="button"
@@ -304,7 +311,7 @@ export default function App() {
               onClick={() => {
                 setView('store');
                 setAccountProfile('professional');
-                showToast('Tabela Salão Profissional (-25%) ativada.');
+                showToast(`Tabela Salão Profissional (-${proDiscountPercent}%) ativada.`);
                 window.setTimeout(() => {
                   document.getElementById('catalogo')?.scrollIntoView({ behavior: 'smooth' });
                 }, 40);
@@ -407,12 +414,16 @@ export default function App() {
                     <p className="mt-0.5 text-[#A1A1AA]">Código via WhatsApp ou SMS</p>
                   </div>
                   <div>
-                    <p className="font-semibold text-white">Tabela Salão -25%</p>
+                    <p className="font-semibold text-white">
+                      Tabela Salão -{proDiscountPercent}%
+                    </p>
                     <p className="mt-0.5 text-[#A1A1AA]">CPF home care ou CNPJ Pro</p>
                   </div>
                   <div>
                     <p className="font-semibold text-white">InfinitePay</p>
-                    <p className="mt-0.5 text-[#A1A1AA]">Pix 5% OFF ou até 12x</p>
+                    <p className="mt-0.5 text-[#A1A1AA]">
+                      Pix {pixDiscountPercent}% OFF ou até {storeSettings.maxInstallments}x
+                    </p>
                   </div>
                 </div>
               </div>
@@ -548,7 +559,7 @@ export default function App() {
                     unitPriceCents * (1 - storeSettings.pixDiscountRate)
                   );
                   const installmentCents = Math.round(
-                    unitPriceCents / MAX_INSTALLMENTS
+                    unitPriceCents / storeSettings.maxInstallments
                   );
 
                   return (
@@ -623,7 +634,7 @@ export default function App() {
                             <span className="font-semibold text-[#15803D]">
                               {formatBRL(pixPriceCents)} no Pix
                             </span>{' '}
-                            · ou {MAX_INSTALLMENTS}x de {formatBRL(installmentCents)}
+                            · ou {storeSettings.maxInstallments}x de {formatBRL(installmentCents)}
                           </p>
 
                           <div className="mt-4 grid grid-cols-2 gap-2">
@@ -723,7 +734,9 @@ export default function App() {
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
-            <span>Pagamentos via InfinitePay (Pix e Cartão até 12x)</span>
+            <span>
+              Pagamentos via InfinitePay (Pix e Cartão até {storeSettings.maxInstallments}x)
+            </span>
             <span aria-hidden="true">·</span>
             <button
               type="button"
@@ -775,6 +788,8 @@ export default function App() {
             <OtpAuthPanel
               defaultProfile={accountProfile}
               onAuthenticated={handleAuthenticated}
+              enableWhatsapp={storeSettings.enableWhatsapp}
+              enableSms={storeSettings.enableSms}
             />
           </div>
         </div>
