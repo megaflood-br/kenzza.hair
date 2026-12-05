@@ -22,6 +22,14 @@ export interface ProductVariant {
   inStock: boolean;
 }
 
+export interface ProductTechnicalSheet {
+  url: string;
+  fileName: string;
+  sizeBytes?: number;
+  updatedAt: string;
+  notes?: string;
+}
+
 export interface Product {
   id: string;
   slug: string;
@@ -42,6 +50,7 @@ export interface Product {
   widthCm?: number;
   heightCm?: number;
   lengthCm?: number;
+  technicalSheet?: ProductTechnicalSheet;
   variants: ProductVariant[];
 }
 

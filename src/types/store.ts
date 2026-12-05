@@ -224,6 +224,54 @@ export interface AdminCustomerRecord extends UserProfile {
   totalSpentCents: number;
 }
 
+export interface DailyAnalyticsPoint {
+  date: string;
+  label: string;
+  visits: number;
+  productViews: number;
+  cartAdds: number;
+  checkoutsStarted: number;
+  ordersCount: number;
+  paidOrdersCount: number;
+  revenueCents: number;
+  datasheetDownloads: number;
+}
+
+export interface TopProductMetric {
+  productId: string;
+  name: string;
+  categoryLabel: string;
+  views: number;
+  unitsSold: number;
+  revenueCents: number;
+  datasheetDownloads: number;
+  hasTechnicalSheet: boolean;
+}
+
+export interface AdminAnalyticsPayload {
+  days: number;
+  summary: {
+    totalVisits: number;
+    totalProductViews: number;
+    totalCartAdds: number;
+    totalCheckoutsStarted: number;
+    totalOrders: number;
+    paidOrders: number;
+    revenueCents: number;
+    averageOrderValueCents: number;
+    conversionRatePercent: number;
+    totalDatasheetDownloads: number;
+    productsWithSheetCount: number;
+    totalProductsCount: number;
+  };
+  dailySeries: DailyAnalyticsPoint[];
+  paymentBreakdown: Array<{ name: string; count: number; revenueCents: number }>;
+  profileBreakdown: Array<{ name: string; count: number; revenueCents: number }>;
+  categoryBreakdown: Array<{ category: string; revenueCents: number; units: number }>;
+  topProducts: TopProductMetric[];
+  datasheetDownloadsById: Record<string, number>;
+}
+
 export function maskBrPhone(value: string): string {
   const digits = value.replace(/\D/g, '').slice(0, 11);
   if (digits.length <= 2) return digits;

@@ -1,5 +1,14 @@
 import { useState } from 'react';
-import { Check, CreditCard, ShieldCheck, ShoppingBag, X, Zap } from 'lucide-react';
+import {
+  Check,
+  CreditCard,
+  Download,
+  FileText,
+  ShieldCheck,
+  ShoppingBag,
+  X,
+  Zap,
+} from 'lucide-react';
 import {
   MAX_INSTALLMENTS,
   PIX_DISCOUNT_RATE,
@@ -234,6 +243,50 @@ export function ProductDetailModal({
                   Adicionar à sacola
                 </button>
               </div>
+
+              {/* Technical Datasheet PDF Download */}
+              {product.technicalSheet?.url && (
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E6E3DD] bg-white px-4 py-3.5">
+                  <div className="flex min-w-0 items-center gap-3">
+                    <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[#FAF9F7] text-[#8C6D32]">
+                      <FileText className="h-4 w-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold text-[#111113]">
+                        Ficha Técnica Oficial (PDF)
+                      </p>
+                      <p className="truncate text-[11px] text-[#71717A] tabular-nums">
+                        {product.technicalSheet.notes ||
+                          product.technicalSheet.fileName}
+                        {product.technicalSheet.sizeBytes
+                          ? ` · ${
+                              product.technicalSheet.sizeBytes >= 1024 * 1024
+                                ? `${(
+                                    product.technicalSheet.sizeBytes /
+                                    (1024 * 1024)
+                                  )
+                                    .toFixed(1)
+                                    .replace('.', ',')} MB`
+                                : `${Math.max(
+                                    1,
+                                    Math.round(product.technicalSheet.sizeBytes / 1024)
+                                  )} KB`
+                            }`
+                          : ''}
+                      </p>
+                    </div>
+                  </div>
+
+                  <a
+                    href={`/api/products/${encodeURIComponent(product.id)}/datasheet`}
+                    download
+                    className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border border-[#111113] bg-white px-3.5 text-xs font-semibold text-[#111113] transition-colors hover:bg-[#111113] hover:text-white whitespace-nowrap"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    Baixar PDF
+                  </a>
+                </div>
+              )}
 
               {/* Highlights & Usage */}
               <div className="space-y-4 border-t border-[#E6E3DD] pt-5 text-xs text-[#52525B]">

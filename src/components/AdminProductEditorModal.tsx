@@ -2,6 +2,8 @@ import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'r
 import {
   Bold,
   Box,
+  Download,
+  FileText,
   Image as ImageIcon,
   Italic,
   List,
@@ -12,7 +14,12 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import type { Product, ProductCategory, ProductVariant } from '../data/catalog';
+import type {
+  Product,
+  ProductCategory,
+  ProductTechnicalSheet,
+  ProductVariant,
+} from '../data/catalog';
 
 interface AdminProductEditorModalProps {
   adminToken: string;
@@ -152,6 +159,13 @@ export function AdminProductEditorModal({
   const [selectedFileName, setSelectedFileName] = useState('Nenhum arquivo escolhido');
   const [uploadingImage, setUploadingImage] = useState(false);
 
+  // Technical datasheet PDF state
+  const [technicalSheet, setTechnicalSheet] = useState<ProductTechnicalSheet | null>(
+    product?.technicalSheet || null
+  );
+  const [sheetNotes, setSheetNotes] = useState(product?.technicalSheet?.notes || '');
+  const [uploadingPdf, setUploadingPdf] = useState(false);
+
   // Logistics & dimensions
   const [weightKg, setWeightKg] = useState(
     product?.weightKg !== undefined ? product.weightKg.toFixed(3) : '0.300'
@@ -169,6 +183,7 @@ export function AdminProductEditorModal({
   // Rich description editor
   const editorRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const pdfInputRef = useRef<HTMLInputElement | null>(null);
   const [blockFormat, setBlockFormat] = useState<'p' | 'h3' | 'h4'>('p');
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -241,6 +256,57 @@ export function AdminProductEditorModal({
     }
   }
 
+  async function handlePdfSelect(e: ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setError(null);
+
+    const isPdf = file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
+    if (!isPdf) {
+      setError('Selecione um documento PDF válido (.pdf).');
+      return;
+    }
+    if (file.size > 10 * 1024 * 1024) {
+      setError('A ficha técnica em PDF deve ter no máximo 10 MB.');
+      return;
+    }
+
+    setUploadingPdf(true);
+    try {
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(new Error('read_error'));
+        reader.readAsDataURL(file);
+      });
+
+      const resp = await fetch('/api/admin/upload-pdf', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify({ dataUrl, fileName: file.name }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) {
+        setError(data.error || 'Erro ao enviar o PDF da ficha técnica.');
+        return;
+      }
+      setTechnicalSheet({
+        url: data.url,
+        fileName: data.fileName,
+        sizeBytes: data.sizeBytes,
+        updatedAt: data.updatedAt,
+        notes: sheetNotes.trim() || undefined,
+      });
+    } catch {
+      setError('Não foi possível enviar o PDF para o servidor.');
+    } finally {
+      setUploadingPdf(false);
+    }
+  }
+
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
     setError(null);
@@ -289,6 +355,12 @@ export function AdminProductEditorModal({
       heightCm,
       lengthCm,
       detailedDescription: detailedHtml,
+      technicalSheet: technicalSheet
+        ? {
+            ...technicalSheet,
+            notes: sheetNotes.trim() || undefined,
+          }
+        : null,
     };
 
     setSaving(true);
@@ -708,6 +780,93 @@ export function AdminProductEditorModal({
             </div>
           </div>
 
+          {/* Technical Datasheet PDF Section */}
+          <div className="rounded-2xl border border-[#E6E3DD] bg-[#FAF9F7] p-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2 text-xs font-semibold text-[#111113]">
+                <FileText className="h-4 w-4 text-[#8C6D32]" />
+                <span>Ficha Técnica do Produto (PDF)</span>
+              </div>
+              <div className="flex items-center gap-2">
+                <input
+                  ref={pdfInputRef}
+                  type="file"
+                  accept="application/pdf,.pdf"
+                  onChange={(e) => void handlePdfSelect(e)}
+                  className="hidden"
+                />
+                <button
+                  type="button"
+                  disabled={uploadingPdf}
+                  onClick={() => pdfInputRef.current?.click()}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[#111113] px-3 text-xs font-semibold text-white hover:bg-[#27272A] disabled:opacity-50"
+                >
+                  <Upload className="h-3.5 w-3.5 text-[#C9A96E]" />
+                  {uploadingPdf
+                    ? 'Enviando PDF...'
+                    : technicalSheet
+                    ? 'Substituir PDF'
+                    : 'Enviar PDF'}
+                </button>
+                {technicalSheet && product && (
+                  <a
+                    href={`/api/products/${encodeURIComponent(product.id)}/datasheet`}
+                    download
+                    className="inline-flex h-8 items-center gap-1 rounded-lg border border-[#D9D5CD] bg-white px-2.5 text-xs font-medium text-[#111113] hover:bg-[#F2F0EC]"
+                  >
+                    <Download className="h-3.5 w-3.5 text-[#8C6D32]" />
+                    Baixar
+                  </a>
+                )}
+                {technicalSheet && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTechnicalSheet(null);
+                      setSheetNotes('');
+                    }}
+                    className="inline-flex h-8 items-center gap-1 rounded-lg border border-[#FECACA] bg-white px-2.5 text-xs font-medium text-[#B91C1C] hover:bg-[#FEF2F2]"
+                  >
+                    Remover
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {technicalSheet ? (
+              <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div className="rounded-lg border border-[#E6E3DD] bg-white px-3 py-2 text-xs">
+                  <p className="font-semibold text-[#15803D] truncate">
+                    {technicalSheet.fileName}
+                  </p>
+                  <p className="mt-0.5 text-[11px] text-[#71717A] tabular-nums">
+                    PDF pronto · será exibido para download na página do produto
+                  </p>
+                </div>
+                <div>
+                  <label
+                    htmlFor="pe-sheet-notes"
+                    className="block text-[11px] font-medium text-[#52525B]"
+                  >
+                    Nota técnica / revisão (opcional)
+                  </label>
+                  <input
+                    id="pe-sheet-notes"
+                    type="text"
+                    placeholder="Ex: Rev. 2026 · pH 3.5 · Modo de uso"
+                    value={sheetNotes}
+                    onChange={(e) => setSheetNotes(e.target.value)}
+                    className="mt-1 h-9 w-full rounded-lg border border-[#E6E3DD] bg-white px-3 text-xs text-[#111113] focus:border-[#111113] focus:outline-none"
+                  />
+                </div>
+              </div>
+            ) : (
+              <p className="mt-2 text-xs text-[#71717A]">
+                Nenhum PDF anexado. Envie a ficha técnica em PDF (até 10 MB) para liberar o botão de download na página pública do produto.
+              </p>
+            )}
+          </div>
+
           {/* Detailed Description Rich Text Editor */}
           <div>
             <span className="block text-[11px] font-semibold uppercase tracking-wider text-[#71717A]">
@@ -844,7 +1003,7 @@ export function AdminProductEditorModal({
             </button>
             <button
               type="submit"
-              disabled={saving || uploadingImage}
+              disabled={saving || uploadingImage || uploadingPdf}
               className="h-11 rounded-xl bg-[#111113] px-7 text-xs font-semibold uppercase tracking-wider text-[#C9A96E] transition-colors hover:bg-[#27272A] disabled:opacity-50"
             >
               {saving

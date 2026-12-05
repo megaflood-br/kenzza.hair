@@ -4,6 +4,7 @@ import {
   Check,
   CheckCircle2,
   CreditCard,
+  FileText,
   Image as ImageIcon,
   KeyRound,
   LayoutDashboard,
@@ -36,6 +37,7 @@ import {
 } from '../data/catalog';
 import {
   maskBrPhone,
+  type AdminAnalyticsPayload,
   type AdminCustomerRecord,
   type AdminIntegrationsConfig,
   type IntegrationStatus,
@@ -43,7 +45,9 @@ import {
   type StoreBannersConfig,
   type StoreSettings,
 } from '../types/store';
+import { AdminAnalyticsDashboard } from './AdminAnalyticsDashboard';
 import { AdminBannersTab } from './AdminBannersTab';
+import { AdminDatasheetsTab } from './AdminDatasheetsTab';
 import { AdminMelhorEnvioSection } from './AdminMelhorEnvioSection';
 import { AdminOrderLabelModal } from './AdminOrderLabelModal';
 import { AdminProductEditorModal } from './AdminProductEditorModal';
@@ -53,7 +57,14 @@ interface AdminPanelProps {
   onCatalogMutated: () => void;
 }
 
-type AdminTab = 'overview' | 'orders' | 'catalog' | 'banners' | 'customers' | 'integrations';
+type AdminTab =
+  | 'overview'
+  | 'orders'
+  | 'catalog'
+  | 'datasheets'
+  | 'banners'
+  | 'customers'
+  | 'integrations';
 
 interface OverviewMetrics {
   totalRevenueCents: number;
@@ -82,6 +93,9 @@ export function AdminPanel({ onBackToStore, onCatalogMutated }: AdminPanelProps)
   const [activeTab, setActiveTab] = useState<AdminTab>('overview');
   const [loadingData, setLoadingData] = useState(false);
   const [metrics, setMetrics] = useState<OverviewMetrics | null>(null);
+  const [analytics, setAnalytics] = useState<AdminAnalyticsPayload | null>(null);
+  const [analyticsDays, setAnalyticsDays] = useState<7 | 14 | 30>(14);
+  const [loadingAnalytics, setLoadingAnalytics] = useState(false);
   const [settings, setSettings] = useState<StoreSettings>({
     professionalDiscountRate: 0.25,
     consumerMarkupPercent: 100,
@@ -191,99 +205,135 @@ export function AdminPanel({ onBackToStore, onCatalogMutated }: AdminPanelProps)
 
   useEffect(() => {
     let active = true;
-    fetch('/api/admin/status')
-      .then((r) => r.json())
-      .then((data) => {
-        if (!active) return;
-        setAuthStatus({
-          loaded: true,
-          configured: Boolean(data.configured),
-          source: data.source || 'unclaimed',
-        });
-      })
-      .catch(() => {
-        if (!active) return;
-        setAuthStatus({ loaded: true, configured: false, source: 'unclaimed' });
+    Promise.all([
+      fetch('/api/admin/status')
+        .then((r) => (r.ok ? r.json() : null))
+        .catch(() => null),
+      fetch('/api/admin/session', { credentials: 'include' })
+        .then((r) => (r.ok ? r.json() : null))
+        .catch(() => null),
+    ]).then(([statusData, sessionData]) => {
+      if (!active) return;
+      if (sessionData?.authenticated && typeof sessionData.token === 'string') {
+        setAdminToken(sessionData.token);
+      }
+      setAuthStatus({
+        loaded: true,
+        configured: Boolean(statusData?.configured),
+        source: statusData?.source || 'unclaimed',
       });
+    });
     return () => {
       active = false;
     };
   }, []);
 
-  const loadAllAdminData = useCallback(async (token: string) => {
-    setLoadingData(true);
+  const loadAnalytics = useCallback(async (token: string, days: 7 | 14 | 30) => {
+    setLoadingAnalytics(true);
     try {
-      const headers = { Authorization: `Bearer ${token}` };
-      const [overviewResp, ordersResp, customersResp, catalogResp] = await Promise.all([
-        fetch('/api/admin/overview', { headers }),
-        fetch('/api/admin/orders', { headers }),
-        fetch('/api/admin/customers', { headers }),
-        fetch('/api/catalog', { headers }),
-      ]);
-
-      if (overviewResp.status === 401) {
-        setAdminToken(null);
-        setAuthError('Sessão administrativa expirada. Entre novamente.');
-        return;
-      }
-
-      if (overviewResp.ok) {
-        const ov = await overviewResp.json();
-        setMetrics(ov.metrics);
-        setSettings(ov.settings);
-        setIntegrations(ov.integrations);
-        if (ov.integrationsConfig) {
-          setIntConfig((prev) => ({
-            ...prev,
-            ...ov.integrationsConfig,
-            melhorEnvio: {
-              ...prev.melhorEnvio,
-              ...(ov.integrationsConfig.melhorEnvio || {}),
-            },
-          }));
-        }
-        if (ov.banners) {
-          setBanners(ov.banners);
-        }
-        setProDiscountInput(String(Math.round(ov.settings.professionalDiscountRate * 100)));
-        setPixDiscountInput(String(Math.round(ov.settings.pixDiscountRate * 100)));
-        setFreeShipInput((ov.settings.freeShippingThresholdCents / 100).toFixed(2));
-        setPacInput(((ov.settings.pacPriceCents ?? 1890) / 100).toFixed(2));
-        setSedexInput(((ov.settings.sedexPriceCents ?? 3190) / 100).toFixed(2));
-        setMaxInstallmentsInput(String(ov.settings.maxInstallments ?? 12));
-        setBulkConsumerPct(String(ov.settings.consumerMarkupPercent ?? 100));
-        setBulkSalonPct(String(ov.settings.salonMarkupPercent ?? 50));
-      }
-      if (ordersResp.ok) {
-        const od = await ordersResp.json();
-        setOrders(Array.isArray(od.orders) ? od.orders : []);
-      }
-      if (customersResp.ok) {
-        const cu = await customersResp.json();
-        setCustomers(Array.isArray(cu.customers) ? cu.customers : []);
-      }
-      if (catalogResp.ok) {
-        const cat = await catalogResp.json();
-        const prods: Product[] = Array.isArray(cat.products) ? cat.products : [];
-        setProducts(prods);
-        const drafts: Record<string, string> = {};
-        prods.forEach((p) => {
-          p.variants.forEach((v) => {
-            drafts[`${p.id}:${v.id}`] = (v.priceCents / 100).toFixed(2);
-          });
-        });
-        setPriceDrafts(drafts);
+      const resp = await fetch(`/api/admin/analytics?days=${days}`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (resp.ok) {
+        const data = (await resp.json()) as AdminAnalyticsPayload;
+        setAnalytics(data);
       }
     } finally {
-      setLoadingData(false);
+      setLoadingAnalytics(false);
     }
   }, []);
+
+  const loadAllAdminData = useCallback(
+    async (token: string, daysOverride?: 7 | 14 | 30) => {
+      setLoadingData(true);
+      try {
+        const headers = { Authorization: `Bearer ${token}` };
+        const targetDays = daysOverride ?? analyticsDays;
+        const [overviewResp, ordersResp, customersResp, catalogResp, analyticsResp] =
+          await Promise.all([
+            fetch('/api/admin/overview', { headers }),
+            fetch('/api/admin/orders', { headers }),
+            fetch('/api/admin/customers', { headers }),
+            fetch('/api/catalog', { headers }),
+            fetch(`/api/admin/analytics?days=${targetDays}`, { headers }),
+          ]);
+
+        if (overviewResp.status === 401) {
+          setAdminToken(null);
+          setAuthError('Sessão administrativa expirada. Entre novamente.');
+          return;
+        }
+
+        if (overviewResp.ok) {
+          const ov = await overviewResp.json();
+          setMetrics(ov.metrics);
+          setSettings(ov.settings);
+          setIntegrations(ov.integrations);
+          if (ov.integrationsConfig) {
+            setIntConfig((prev) => ({
+              ...prev,
+              ...ov.integrationsConfig,
+              melhorEnvio: {
+                ...prev.melhorEnvio,
+                ...(ov.integrationsConfig.melhorEnvio || {}),
+              },
+            }));
+          }
+          if (ov.banners) {
+            setBanners(ov.banners);
+          }
+          setProDiscountInput(String(Math.round(ov.settings.professionalDiscountRate * 100)));
+          setPixDiscountInput(String(Math.round(ov.settings.pixDiscountRate * 100)));
+          setFreeShipInput((ov.settings.freeShippingThresholdCents / 100).toFixed(2));
+          setPacInput(((ov.settings.pacPriceCents ?? 1890) / 100).toFixed(2));
+          setSedexInput(((ov.settings.sedexPriceCents ?? 3190) / 100).toFixed(2));
+          setMaxInstallmentsInput(String(ov.settings.maxInstallments ?? 12));
+          setBulkConsumerPct(String(ov.settings.consumerMarkupPercent ?? 100));
+          setBulkSalonPct(String(ov.settings.salonMarkupPercent ?? 50));
+        }
+        if (ordersResp.ok) {
+          const od = await ordersResp.json();
+          setOrders(Array.isArray(od.orders) ? od.orders : []);
+        }
+        if (customersResp.ok) {
+          const cu = await customersResp.json();
+          setCustomers(Array.isArray(cu.customers) ? cu.customers : []);
+        }
+        if (catalogResp.ok) {
+          const cat = await catalogResp.json();
+          const prods: Product[] = Array.isArray(cat.products) ? cat.products : [];
+          setProducts(prods);
+          const drafts: Record<string, string> = {};
+          prods.forEach((p) => {
+            p.variants.forEach((v) => {
+              drafts[`${p.id}:${v.id}`] = (v.priceCents / 100).toFixed(2);
+            });
+          });
+          setPriceDrafts(drafts);
+        }
+        if (analyticsResp.ok) {
+          const an = (await analyticsResp.json()) as AdminAnalyticsPayload;
+          setAnalytics(an);
+        }
+      } finally {
+        setLoadingData(false);
+      }
+    },
+    [analyticsDays]
+  );
 
   useEffect(() => {
     if (adminToken) {
       void loadAllAdminData(adminToken);
     }
   }, [adminToken, loadAllAdminData]);
+
+  function handleChangeAnalyticsDays(nextDays: 7 | 14 | 30) {
+    setAnalyticsDays(nextDays);
+    if (adminToken) {
+      void loadAnalytics(adminToken, nextDays);
+    }
+  }
 
   async function handleSetupSubmit(e: FormEvent) {
     e.preventDefault();
@@ -300,6 +350,7 @@ export function AdminPanel({ onBackToStore, onCatalogMutated }: AdminPanelProps)
     try {
       const resp = await fetch('/api/admin/setup', {
         method: 'POST',
+        credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ password }),
       });
@@ -326,6 +377,7 @@ export function AdminPanel({ onBackToStore, onCatalogMutated }: AdminPanelProps)
     try {
       const resp = await fetch('/api/admin/login', {
         method: 'POST',
+        credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ password }),
       });
@@ -341,6 +393,17 @@ export function AdminPanel({ onBackToStore, onCatalogMutated }: AdminPanelProps)
     } finally {
       setAuthLoading(false);
     }
+  }
+
+  function handleAdminLogout() {
+    void fetch('/api/admin/logout', {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'X-Requested-With': 'XMLHttpRequest' },
+    }).catch(() => {
+      // Ignore network error on logout
+    });
+    setAdminToken(null);
   }
 
   async function handleUpdateOrder(
@@ -862,6 +925,7 @@ export function AdminPanel({ onBackToStore, onCatalogMutated }: AdminPanelProps)
     { id: 'overview', label: 'Visão Geral', icon: LayoutDashboard },
     { id: 'orders', label: 'Pedidos & Etiquetas', icon: ShoppingBag },
     { id: 'catalog', label: 'Produtos & Preços', icon: Package },
+    { id: 'datasheets', label: 'Fichas Técnicas', icon: FileText },
     { id: 'banners', label: 'Banners da Loja', icon: ImageIcon },
     { id: 'customers', label: 'Clientes & Salões', icon: Users },
     { id: 'integrations', label: 'Integrações & Frete', icon: Settings },
@@ -916,7 +980,7 @@ export function AdminPanel({ onBackToStore, onCatalogMutated }: AdminPanelProps)
           </button>
           <button
             type="button"
-            onClick={() => setAdminToken(null)}
+            onClick={handleAdminLogout}
             className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-xs font-medium text-[#B91C1C] hover:bg-[#FEF2F2]"
           >
             <LogOut className="h-4 w-4" />
@@ -1002,48 +1066,15 @@ export function AdminPanel({ onBackToStore, onCatalogMutated }: AdminPanelProps)
           {/* TAB: OVERVIEW */}
           {activeTab === 'overview' && (
             <div className="space-y-8">
-              {/* 4-column tabular KPI strip */}
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-                <div className="rounded-xl border border-[#E6E3DD] bg-white p-5">
-                  <p className="text-xs font-medium text-[#71717A]">Receita confirmada</p>
-                  <p className="mt-2 font-mono text-2xl font-bold text-[#111113] tabular-nums">
-                    {formatBRL(metrics?.totalRevenueCents || 0)}
-                  </p>
-                  <p className="mt-1 text-[11px] text-[#15803D]">
-                    InfinitePay · Pix e Cartão
-                  </p>
-                </div>
-
-                <div className="rounded-xl border border-[#E6E3DD] bg-white p-5">
-                  <p className="text-xs font-medium text-[#71717A]">Pedidos pagos / enviados</p>
-                  <p className="mt-2 font-mono text-2xl font-bold text-[#111113] tabular-nums">
-                    {metrics?.paidOrdersCount || 0}
-                  </p>
-                  <p className="mt-1 text-[11px] text-[#71717A] tabular-nums">
-                    {metrics?.pendingOrdersCount || 0} aguardando pagamento
-                  </p>
-                </div>
-
-                <div className="rounded-xl border border-[#E6E3DD] bg-white p-5">
-                  <p className="text-xs font-medium text-[#71717A]">Clientes WhatsApp / SMS</p>
-                  <p className="mt-2 font-mono text-2xl font-bold text-[#111113] tabular-nums">
-                    {metrics?.customersCount || 0}
-                  </p>
-                  <p className="mt-1 text-[11px] text-[#71717A]">
-                    Autenticados sem senha
-                  </p>
-                </div>
-
-                <div className="rounded-xl border border-[#E6E3DD] bg-white p-5">
-                  <p className="text-xs font-medium text-[#71717A]">Produtos no catálogo</p>
-                  <p className="mt-2 font-mono text-2xl font-bold text-[#111113] tabular-nums">
-                    {metrics?.productsCount || products.length}
-                  </p>
-                  <p className="mt-1 text-[11px] text-[#8C6D32]">
-                    Tabela Salão -{Math.round(settings.professionalDiscountRate * 100)}%
-                  </p>
-                </div>
-              </div>
+              <AdminAnalyticsDashboard
+                analytics={analytics}
+                loading={loadingAnalytics || loadingData}
+                days={analyticsDays}
+                onChangeDays={handleChangeAnalyticsDays}
+                onOpenDatasheets={() => setActiveTab('datasheets')}
+                totalRevenueAllTimeCents={metrics?.totalRevenueCents || 0}
+                totalCustomersCount={metrics?.customersCount || 0}
+              />
 
               {/* Commercial Settings Form */}
               <form
@@ -1711,6 +1742,21 @@ export function AdminPanel({ onBackToStore, onCatalogMutated }: AdminPanelProps)
                 </table>
               )}
             </div>
+          )}
+
+          {/* TAB: TECHNICAL DATASHEETS (PDF) */}
+          {activeTab === 'datasheets' && adminToken && (
+            <AdminDatasheetsTab
+              adminToken={adminToken}
+              products={products}
+              downloadsById={analytics?.datasheetDownloadsById || {}}
+              onFlash={flash}
+              onError={flashError}
+              onMutated={async () => {
+                await loadAllAdminData(adminToken);
+                onCatalogMutated();
+              }}
+            />
           )}
 
           {/* TAB: INFINITEPAY & EVOLUTION API CONFIGURATION */}

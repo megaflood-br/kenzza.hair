@@ -104,6 +104,7 @@ export function OtpAuthPanel({
     try {
       const resp = await fetch('/api/auth/verify-otp', {
         method: 'POST',
+        credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           challengeId: challenge.challengeId,

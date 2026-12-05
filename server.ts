@@ -14,6 +14,7 @@ import {
   type AccountProfileType,
   type Product,
   type ProductCategory,
+  type ProductTechnicalSheet,
   type ProductVariant,
 } from './src/data/catalog.ts';
 
@@ -32,7 +33,11 @@ const OTP_COOLDOWN_MS = 20 * 1000;
 const OTP_MAX_ATTEMPTS = 5;
 const OTP_RATE_WINDOW_MS = 15 * 60 * 1000;
 const OTP_MAX_REQUESTS_PER_WINDOW = 6;
-const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const SESSION_TTL_DAYS = 30;
+const SESSION_MAX_AGE_SECONDS = SESSION_TTL_DAYS * 24 * 60 * 60;
+const SESSION_TTL_MS = SESSION_MAX_AGE_SECONDS * 1000;
+const USER_SESSION_COOKIE = 'kenzza_session';
+const ADMIN_SESSION_COOKIE = 'kenzza_admin_session';
 
 export interface SavedAddress {
   cep: string;
@@ -139,8 +144,11 @@ const orders = new Map<string, OrderRecord>();
 // (never stores API keys, tokens, or passwords on disk)
 const DATA_DIR = path.resolve(__dirname, 'data');
 const UPLOADS_DIR = path.resolve(DATA_DIR, 'uploads');
+const SHEETS_DIR = path.resolve(DATA_DIR, 'sheets');
 const STORE_CONFIG_PATH = path.resolve(DATA_DIR, 'store-config.json');
 const ORDERS_PATH = path.resolve(DATA_DIR, 'orders.json');
+const USERS_PATH = path.resolve(DATA_DIR, 'users.json');
+const ANALYTICS_PATH = path.resolve(DATA_DIR, 'analytics.json');
 
 interface StoreSettingsState {
   professionalDiscountRate: number;
@@ -492,8 +500,461 @@ function savePersistedOrders(): void {
   }
 }
 
+function loadPersistedUsers(): void {
+  try {
+    if (!USERS_PATH.startsWith(DATA_DIR + path.sep)) return;
+    if (!fs.existsSync(USERS_PATH)) return;
+    const raw = fs.readFileSync(USERS_PATH, 'utf8');
+    const parsed = JSON.parse(raw) as UserRecord[];
+    if (Array.isArray(parsed)) {
+      for (const user of parsed) {
+        if (user && typeof user.phone === 'string' && /^\d{10,11}$/.test(user.phone)) {
+          users.set(user.phone, {
+            phone: user.phone,
+            name: typeof user.name === 'string' ? user.name.slice(0, 100) : '',
+            email: typeof user.email === 'string' ? user.email.slice(0, 120) : '',
+            document: typeof user.document === 'string' ? user.document.replace(/\D/g, '').slice(0, 14) : '',
+            accountType: user.accountType === 'professional' ? 'professional' : 'consumer',
+            savedAddress:
+              user.savedAddress && typeof user.savedAddress === 'object'
+                ? user.savedAddress
+                : undefined,
+            createdAt: typeof user.createdAt === 'string' ? user.createdAt : new Date().toISOString(),
+            lastLoginAt: typeof user.lastLoginAt === 'string' ? user.lastLoginAt : new Date().toISOString(),
+          });
+        }
+      }
+    }
+  } catch {
+    // Non-fatal
+  }
+}
+
+function savePersistedUsers(): void {
+  try {
+    if (!USERS_PATH.startsWith(DATA_DIR + path.sep)) return;
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    const allUsers = Array.from(users.values());
+    fs.writeFileSync(USERS_PATH, JSON.stringify(allUsers, null, 2), 'utf8');
+  } catch {
+    // Non-fatal in read-only sandboxes
+  }
+}
+
+interface DailyAnalyticsBucket {
+  visits: number;
+  productViews: number;
+  cartAdds: number;
+  checkoutsStarted: number;
+  datasheetDownloads: number;
+}
+
+interface PersistedAnalyticsState {
+  daily: Record<string, DailyAnalyticsBucket>;
+  productViewsById: Record<string, number>;
+  datasheetDownloadsById: Record<string, number>;
+}
+
+const analyticsState: PersistedAnalyticsState = {
+  daily: {},
+  productViewsById: {},
+  datasheetDownloadsById: {},
+};
+const analyticsRateTimestamps = new Map<string, number[]>();
+
+function getSaoPauloDateKey(date: Date = new Date()): string {
+  try {
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'America/Sao_Paulo',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(date);
+  } catch {
+    return date.toISOString().slice(0, 10);
+  }
+}
+
+function getOrCreateDailyBucket(dateKey: string): DailyAnalyticsBucket {
+  if (!analyticsState.daily[dateKey]) {
+    analyticsState.daily[dateKey] = {
+      visits: 0,
+      productViews: 0,
+      cartAdds: 0,
+      checkoutsStarted: 0,
+      datasheetDownloads: 0,
+    };
+  }
+  return analyticsState.daily[dateKey];
+}
+
+function loadPersistedAnalytics(): void {
+  try {
+    if (!ANALYTICS_PATH.startsWith(DATA_DIR + path.sep)) return;
+    if (!fs.existsSync(ANALYTICS_PATH)) return;
+    const raw = fs.readFileSync(ANALYTICS_PATH, 'utf8');
+    const parsed = JSON.parse(raw) as Partial<PersistedAnalyticsState>;
+    if (parsed.daily && typeof parsed.daily === 'object') {
+      for (const [dateKey, bucket] of Object.entries(parsed.daily)) {
+        if (/^\d{4}-\d{2}-\d{2}$/.test(dateKey) && bucket && typeof bucket === 'object') {
+          analyticsState.daily[dateKey] = {
+            visits: Math.max(0, Number(bucket.visits) || 0),
+            productViews: Math.max(0, Number(bucket.productViews) || 0),
+            cartAdds: Math.max(0, Number(bucket.cartAdds) || 0),
+            checkoutsStarted: Math.max(0, Number(bucket.checkoutsStarted) || 0),
+            datasheetDownloads: Math.max(0, Number(bucket.datasheetDownloads) || 0),
+          };
+        }
+      }
+    }
+    if (parsed.productViewsById && typeof parsed.productViewsById === 'object') {
+      for (const [pid, count] of Object.entries(parsed.productViewsById)) {
+        const n = Math.max(0, Number(count) || 0);
+        if (pid && n > 0) analyticsState.productViewsById[pid] = n;
+      }
+    }
+    if (parsed.datasheetDownloadsById && typeof parsed.datasheetDownloadsById === 'object') {
+      for (const [pid, count] of Object.entries(parsed.datasheetDownloadsById)) {
+        const n = Math.max(0, Number(count) || 0);
+        if (pid && n > 0) analyticsState.datasheetDownloadsById[pid] = n;
+      }
+    }
+  } catch {
+    // Non-fatal
+  }
+}
+
+function savePersistedAnalytics(): void {
+  try {
+    if (!ANALYTICS_PATH.startsWith(DATA_DIR + path.sep)) return;
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    // Keep at most 180 most recent days to prevent unbounded growth
+    const keys = Object.keys(analyticsState.daily).sort();
+    if (keys.length > 180) {
+      for (const oldKey of keys.slice(0, keys.length - 180)) {
+        delete analyticsState.daily[oldKey];
+      }
+    }
+    fs.writeFileSync(ANALYTICS_PATH, JSON.stringify(analyticsState, null, 2), 'utf8');
+  } catch {
+    // Non-fatal in read-only sandboxes
+  }
+}
+
+function recordAnalyticsEvent(
+  type: 'page_view' | 'product_view' | 'add_to_cart' | 'checkout_start' | 'datasheet_download',
+  productId?: string
+): void {
+  const dateKey = getSaoPauloDateKey();
+  const bucket = getOrCreateDailyBucket(dateKey);
+  if (type === 'page_view') bucket.visits += 1;
+  else if (type === 'product_view') {
+    bucket.productViews += 1;
+    if (productId && catalogProducts.some((p) => p.id === productId)) {
+      analyticsState.productViewsById[productId] =
+        (analyticsState.productViewsById[productId] || 0) + 1;
+    }
+  } else if (type === 'add_to_cart') bucket.cartAdds += 1;
+  else if (type === 'checkout_start') bucket.checkoutsStarted += 1;
+  else if (type === 'datasheet_download') {
+    bucket.datasheetDownloads += 1;
+    if (productId && catalogProducts.some((p) => p.id === productId)) {
+      analyticsState.datasheetDownloadsById[productId] =
+        (analyticsState.datasheetDownloadsById[productId] || 0) + 1;
+    }
+  }
+  savePersistedAnalytics();
+}
+
+function buildAdminAnalyticsPayload(daysParam: number) {
+  const days = daysParam === 7 || daysParam === 30 ? daysParam : 14;
+  const now = new Date();
+  const dateKeys: string[] = [];
+  for (let i = days - 1; i >= 0; i -= 1) {
+    const d = new Date(now.getTime() - i * 24 * 60 * 60 * 1000);
+    dateKeys.push(getSaoPauloDateKey(d));
+  }
+  const dateSet = new Set(dateKeys);
+
+  const ordersByDate = new Map<
+    string,
+    { ordersCount: number; paidOrdersCount: number; revenueCents: number }
+  >();
+  for (const key of dateKeys) {
+    ordersByDate.set(key, { ordersCount: 0, paidOrdersCount: 0, revenueCents: 0 });
+  }
+
+  let periodOrders = 0;
+  let periodPaidOrders = 0;
+  let periodRevenueCents = 0;
+
+  let pixCount = 0;
+  let pixRevenueCents = 0;
+  let cardCount = 0;
+  let cardRevenueCents = 0;
+
+  let consumerCount = 0;
+  let consumerRevenueCents = 0;
+  let salonCount = 0;
+  let salonRevenueCents = 0;
+
+  const productSales = new Map<string, { units: number; revenueCents: number }>();
+  const categorySales = new Map<string, { units: number; revenueCents: number }>();
+
+  for (const order of orders.values()) {
+    const orderDate = getSaoPauloDateKey(new Date(order.createdAt));
+    const isPaid = order.status === 'paid' || order.status === 'shipped';
+    const inRange = dateSet.has(orderDate);
+
+    if (inRange) {
+      const agg = ordersByDate.get(orderDate);
+      if (agg) {
+        agg.ordersCount += 1;
+        if (isPaid) {
+          agg.paidOrdersCount += 1;
+          agg.revenueCents += order.totalCents;
+        }
+      }
+      periodOrders += 1;
+      if (isPaid) {
+        periodPaidOrders += 1;
+        periodRevenueCents += order.totalCents;
+      }
+
+      if (order.paymentMethod === 'pix') {
+        pixCount += 1;
+        if (isPaid) pixRevenueCents += order.totalCents;
+      } else {
+        cardCount += 1;
+        if (isPaid) cardRevenueCents += order.totalCents;
+      }
+
+      if (order.accountType === 'professional') {
+        salonCount += 1;
+        if (isPaid) salonRevenueCents += order.totalCents;
+      } else {
+        consumerCount += 1;
+        if (isPaid) consumerRevenueCents += order.totalCents;
+      }
+
+      if (isPaid) {
+        for (const item of order.items) {
+          const cur = productSales.get(item.productId) || { units: 0, revenueCents: 0 };
+          cur.units += item.quantity;
+          cur.revenueCents += item.totalPriceCents;
+          productSales.set(item.productId, cur);
+
+          const prod = catalogProducts.find((p) => p.id === item.productId);
+          const catLabel = prod?.categoryLabel || 'Outros';
+          const catCur = categorySales.get(catLabel) || { units: 0, revenueCents: 0 };
+          catCur.units += item.quantity;
+          catCur.revenueCents += item.totalPriceCents;
+          categorySales.set(catLabel, catCur);
+        }
+      }
+    }
+  }
+
+  let totalVisits = 0;
+  let totalProductViews = 0;
+  let totalCartAdds = 0;
+  let totalCheckoutsStarted = 0;
+  let totalDatasheetDownloads = 0;
+
+  const dailySeries = dateKeys.map((dateKey) => {
+    const b = analyticsState.daily[dateKey] || {
+      visits: 0,
+      productViews: 0,
+      cartAdds: 0,
+      checkoutsStarted: 0,
+      datasheetDownloads: 0,
+    };
+    const o = ordersByDate.get(dateKey) || {
+      ordersCount: 0,
+      paidOrdersCount: 0,
+      revenueCents: 0,
+    };
+    totalVisits += b.visits;
+    totalProductViews += b.productViews;
+    totalCartAdds += b.cartAdds;
+    totalCheckoutsStarted += b.checkoutsStarted;
+    totalDatasheetDownloads += b.datasheetDownloads;
+
+    const [, month, day] = dateKey.split('-');
+    return {
+      date: dateKey,
+      label: `${day}/${month}`,
+      visits: b.visits,
+      productViews: b.productViews,
+      cartAdds: b.cartAdds,
+      checkoutsStarted: b.checkoutsStarted,
+      ordersCount: o.ordersCount,
+      paidOrdersCount: o.paidOrdersCount,
+      revenueCents: o.revenueCents,
+      datasheetDownloads: b.datasheetDownloads,
+    };
+  });
+
+  const averageOrderValueCents =
+    periodPaidOrders > 0 ? Math.round(periodRevenueCents / periodPaidOrders) : 0;
+  const conversionRatePercent =
+    totalVisits > 0 ? Math.round((periodPaidOrders / totalVisits) * 10000) / 100 : 0;
+
+  const topProducts = catalogProducts
+    .map((p) => {
+      const sales = productSales.get(p.id) || { units: 0, revenueCents: 0 };
+      return {
+        productId: p.id,
+        name: p.name,
+        categoryLabel: p.categoryLabel,
+        views: analyticsState.productViewsById[p.id] || 0,
+        unitsSold: sales.units,
+        revenueCents: sales.revenueCents,
+        datasheetDownloads: analyticsState.datasheetDownloadsById[p.id] || 0,
+        hasTechnicalSheet: Boolean(p.technicalSheet?.url),
+      };
+    })
+    .sort(
+      (a, b) =>
+        b.revenueCents - a.revenueCents ||
+        b.unitsSold - a.unitsSold ||
+        b.views - a.views ||
+        b.datasheetDownloads - a.datasheetDownloads
+    )
+    .slice(0, 8);
+
+  const categoryBreakdown = Array.from(categorySales.entries())
+    .map(([category, val]) => ({
+      category,
+      revenueCents: val.revenueCents,
+      units: val.units,
+    }))
+    .sort((a, b) => b.revenueCents - a.revenueCents);
+
+  return {
+    days,
+    summary: {
+      totalVisits,
+      totalProductViews,
+      totalCartAdds,
+      totalCheckoutsStarted,
+      totalOrders: periodOrders,
+      paidOrders: periodPaidOrders,
+      revenueCents: periodRevenueCents,
+      averageOrderValueCents,
+      conversionRatePercent,
+      totalDatasheetDownloads,
+      productsWithSheetCount: catalogProducts.filter((p) => Boolean(p.technicalSheet?.url)).length,
+      totalProductsCount: catalogProducts.length,
+    },
+    dailySeries,
+    paymentBreakdown: [
+      { name: 'Pix InfinitePay', count: pixCount, revenueCents: pixRevenueCents },
+      { name: 'Cartão de Crédito', count: cardCount, revenueCents: cardRevenueCents },
+    ],
+    profileBreakdown: [
+      { name: 'Consumidor Final', count: consumerCount, revenueCents: consumerRevenueCents },
+      { name: 'Salão Profissional', count: salonCount, revenueCents: salonRevenueCents },
+    ],
+    categoryBreakdown,
+    topProducts,
+    datasheetDownloadsById: { ...analyticsState.datasheetDownloadsById },
+  };
+}
+
+function isPdfMagicBytes(buf: Buffer): boolean {
+  return (
+    buf.length >= 5 &&
+    buf[0] === 0x25 && // %
+    buf[1] === 0x50 && // P
+    buf[2] === 0x44 && // D
+    buf[3] === 0x46 && // F
+    buf[4] === 0x2d // -
+  );
+}
+
+function sanitizePdfFileName(raw: unknown, fallback = 'ficha-tecnica.pdf'): string {
+  if (typeof raw !== 'string') return fallback;
+  const base = raw
+    .replace(/[/\\]/g, ' ')
+    .replace(/[^\p{L}\p{N}._\- ]/gu, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 110);
+  if (!base) return fallback;
+  return base.toLowerCase().endsWith('.pdf') ? base : `${base}.pdf`;
+}
+
+function sanitizeContentDispositionFilename(raw: string): string {
+  const ascii = raw
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-zA-Z0-9._-]/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-|-$/g, '')
+    .slice(0, 100);
+  const safe = ascii || 'ficha-tecnica-kenzza.pdf';
+  return safe.toLowerCase().endsWith('.pdf') ? safe : `${safe}.pdf`;
+}
+
+function isAllowedDatasheetUrl(value: unknown): value is string {
+  if (typeof value !== 'string') return false;
+  const v = value.trim();
+  if (!v || v.length > 500) return false;
+  if (/^\/uploads\/sheets\/[0-9a-f-]{36}\.pdf$/.test(v)) return true;
+  if (isSafeHttpsUrl(v)) {
+    try {
+      const parsed = new URL(v);
+      return !isPrivateOrLoopbackHost(parsed.hostname);
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+function sanitizeTechnicalSheetInput(raw: unknown): ProductTechnicalSheet | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const candidate = raw as Record<string, unknown>;
+  if (!isAllowedDatasheetUrl(candidate.url)) return undefined;
+  const sizeNum =
+    candidate.sizeBytes !== undefined && Number.isFinite(Number(candidate.sizeBytes))
+      ? Math.max(0, Math.min(20 * 1024 * 1024, Math.floor(Number(candidate.sizeBytes))))
+      : undefined;
+  const notes =
+    typeof candidate.notes === 'string' && candidate.notes.trim()
+      ? candidate.notes.trim().slice(0, 180)
+      : undefined;
+  return {
+    url: candidate.url.trim(),
+    fileName: sanitizePdfFileName(candidate.fileName),
+    ...(sizeNum ? { sizeBytes: sizeNum } : {}),
+    updatedAt:
+      typeof candidate.updatedAt === 'string' && candidate.updatedAt
+        ? candidate.updatedAt
+        : new Date().toISOString(),
+    ...(notes ? { notes } : {}),
+  };
+}
+
+function cleanupUnusedLocalSheet(oldUrl?: string): void {
+  if (!oldUrl || !/^\/uploads\/sheets\/[0-9a-f-]{36}\.pdf$/.test(oldUrl)) return;
+  const stillUsed = catalogProducts.some((p) => p.technicalSheet?.url === oldUrl);
+  if (stillUsed) return;
+  const filename = oldUrl.slice('/uploads/sheets/'.length);
+  const targetPath = path.resolve(SHEETS_DIR, filename);
+  if (!targetPath.startsWith(SHEETS_DIR + path.sep)) return;
+  try {
+    if (fs.existsSync(targetPath)) fs.unlinkSync(targetPath);
+  } catch {
+    // Non-fatal
+  }
+}
+
 loadPersistedStoreConfig();
 loadPersistedOrders();
+loadPersistedUsers();
+loadPersistedAnalytics();
 
 // Ensure every catalog variant has an explicit purchase cost & salon price initialized
 function ensureVariantPricingDefaults(): void {
@@ -530,7 +991,7 @@ function renderTemplate(template: string, vars: Record<string, string>): string 
 // Admin credential state (.env ADMIN_PASSWORD always takes priority)
 let claimedAdminCredential: { salt: string; hash: string } | null = null;
 const adminLoginAttempts = new Map<string, number[]>();
-const ADMIN_SESSION_TTL_MS = 8 * 60 * 60 * 1000;
+const ADMIN_SESSION_TTL_MS = SESSION_TTL_MS;
 const ADMIN_RATE_WINDOW_MS = 15 * 60 * 1000;
 const ADMIN_MAX_ATTEMPTS_PER_WINDOW = 8;
 const ENV_PASSWORD_COMPARE_SALT = crypto.randomBytes(16).toString('hex');
@@ -688,6 +1149,63 @@ function verifyAdminSessionToken(token: string): boolean {
   } catch {
     return false;
   }
+}
+
+function parseCookies(req: Request): Record<string, string> {
+  const header = req.headers.cookie;
+  const result: Record<string, string> = {};
+  if (!header) return result;
+  for (const part of header.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const key = part.slice(0, idx).trim();
+    const val = part.slice(idx + 1).trim();
+    if (!key) continue;
+    try {
+      result[key] = decodeURIComponent(val);
+    } catch {
+      result[key] = val;
+    }
+  }
+  return result;
+}
+
+function setSessionCookie(res: Response, name: string, value: string): void {
+  res.append(
+    'Set-Cookie',
+    `${name}=${encodeURIComponent(value)}; HttpOnly; Secure; SameSite=None; Partitioned; Path=/; Max-Age=${SESSION_MAX_AGE_SECONDS}`
+  );
+}
+
+function clearSessionCookie(res: Response, name: string): void {
+  res.append(
+    'Set-Cookie',
+    `${name}=; HttpOnly; Secure; SameSite=None; Partitioned; Path=/; Max-Age=0`
+  );
+}
+
+function verifySameOriginOrCustomHeader(req: Request): boolean {
+  const customHeader =
+    typeof req.headers['x-requested-with'] === 'string' &&
+    req.headers['x-requested-with'].trim().length > 0;
+  const rawOrigin = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
+  const rawHostHeader =
+    (typeof req.headers['x-forwarded-host'] === 'string' &&
+      req.headers['x-forwarded-host'].split(',')[0].trim()) ||
+    (typeof req.headers.host === 'string' ? req.headers.host.trim() : '');
+
+  if (rawOrigin) {
+    try {
+      const originHost = new URL(rawOrigin).host.toLowerCase();
+      if (rawHostHeader && originHost === rawHostHeader.toLowerCase()) {
+        return true;
+      }
+      return false;
+    } catch {
+      return false;
+    }
+  }
+  return customHeader;
 }
 
 function requireAdmin(req: AuthenticatedRequest, res: Response, next: NextFunction) {
@@ -1384,7 +1902,128 @@ async function createServer() {
     }
   );
 
+  // Dedicated route-level 15MB JSON limit ONLY for authenticated technical datasheet PDF uploads
+  app.post(
+    '/api/admin/upload-pdf',
+    requireAdmin,
+    express.json({ limit: '15mb' }),
+    (req, res) => {
+      const dataUrl = typeof req.body?.dataUrl === 'string' ? req.body.dataUrl.trim() : '';
+      const match = /^data:application\/pdf;base64,([A-Za-z0-9+/=\s]+)$/i.exec(dataUrl);
+      if (!match) {
+        res.status(400).json({
+          error: 'Envie um arquivo PDF válido (.pdf).',
+        });
+        return;
+      }
+
+      const buffer = Buffer.from(match[1].replace(/\s+/g, ''), 'base64');
+      if (buffer.length === 0 || buffer.length > 10 * 1024 * 1024) {
+        res.status(400).json({ error: 'A ficha técnica em PDF deve ter no máximo 10 MB.' });
+        return;
+      }
+
+      if (!isPdfMagicBytes(buffer)) {
+        res.status(400).json({
+          error: 'Arquivo inválido. O conteúdo não corresponde a um documento PDF.',
+        });
+        return;
+      }
+
+      try {
+        fs.mkdirSync(SHEETS_DIR, { recursive: true });
+        const filename = `${crypto.randomUUID()}.pdf`;
+        const destPath = path.resolve(SHEETS_DIR, filename);
+        if (!destPath.startsWith(SHEETS_DIR + path.sep)) {
+          res.status(400).json({ error: 'Caminho de arquivo inválido.' });
+          return;
+        }
+        fs.writeFileSync(destPath, buffer);
+        const safeDisplayName = sanitizePdfFileName(req.body?.fileName, 'ficha-tecnica-kenzza.pdf');
+        res.json({
+          url: `/uploads/sheets/${filename}`,
+          fileName: safeDisplayName,
+          sizeBytes: buffer.length,
+          updatedAt: new Date().toISOString(),
+        });
+      } catch {
+        res.status(500).json({ error: 'Não foi possível salvar o PDF no servidor.' });
+      }
+    }
+  );
+
+  // Public safe download endpoint for a product's PDF technical datasheet
+  app.get('/api/products/:productId/datasheet', (req, res) => {
+    const productKey = String(req.params.productId || '').trim();
+    const product = catalogProducts.find((p) => p.id === productKey || p.slug === productKey);
+    if (!product || !product.technicalSheet?.url) {
+      res.status(404).json({ error: 'Ficha técnica não disponível para este produto.' });
+      return;
+    }
+
+    const sheetUrl = product.technicalSheet.url;
+    recordAnalyticsEvent('datasheet_download', product.id);
+
+    if (/^\/uploads\/sheets\/[0-9a-f-]{36}\.pdf$/.test(sheetUrl)) {
+      const filename = sheetUrl.slice('/uploads/sheets/'.length);
+      const targetPath = path.resolve(SHEETS_DIR, filename);
+      if (!targetPath.startsWith(SHEETS_DIR + path.sep) || !fs.existsSync(targetPath)) {
+        res.status(404).json({ error: 'Arquivo PDF da ficha técnica não encontrado no servidor.' });
+        return;
+      }
+      const downloadName = sanitizeContentDispositionFilename(
+        product.technicalSheet.fileName || `Ficha-Tecnica-${product.slug}.pdf`
+      );
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Content-Disposition', `attachment; filename="${downloadName}"`);
+      res.setHeader('Cache-Control', 'private, max-age=3600');
+      res.sendFile(targetPath);
+      return;
+    }
+
+    if (isSafeHttpsUrl(sheetUrl)) {
+      try {
+        const parsed = new URL(sheetUrl);
+        if (!isPrivateOrLoopbackHost(parsed.hostname)) {
+          res.redirect(302, sheetUrl);
+          return;
+        }
+      } catch {
+        // Fall through to 404
+      }
+    }
+    res.status(404).json({ error: 'Link de ficha técnica inválido.' });
+  });
+
   app.use(express.json({ limit: '100kb' }));
+
+  // Lightweight public analytics event intake (visits, product views, add to cart)
+  app.post('/api/analytics/event', (req, res) => {
+    const clientKey = req.ip || 'unknown';
+    const now = Date.now();
+    const recent = (analyticsRateTimestamps.get(clientKey) || []).filter(
+      (ts) => now - ts < 15 * 60 * 1000
+    );
+    if (recent.length >= 180) {
+      res.status(204).end();
+      return;
+    }
+    recent.push(now);
+    analyticsRateTimestamps.set(clientKey, recent);
+
+    const type = req.body?.type;
+    const productId = typeof req.body?.productId === 'string' ? req.body.productId.trim() : undefined;
+    if (
+      type === 'page_view' ||
+      type === 'product_view' ||
+      type === 'add_to_cart' ||
+      type === 'checkout_start'
+    ) {
+      recordAnalyticsEvent(type, productId);
+    }
+    res.status(204).end();
+  });
 
   // Safe integration status (booleans only, never secrets)
   app.get('/api/config/integrations', (_req, res) => {
@@ -1498,7 +2137,9 @@ async function createServer() {
     claimedAdminCredential = { salt, hash };
 
     const token = signAdminSessionToken();
-    res.json({ token, source: 'claimed' });
+    setSessionCookie(res, ADMIN_SESSION_COOKIE, token);
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ token, source: 'claimed', expiresInDays: SESSION_TTL_DAYS });
   });
 
   app.post('/api/admin/login', (req, res) => {
@@ -1548,10 +2189,41 @@ async function createServer() {
 
     adminLoginAttempts.delete(clientKey);
     const token = signAdminSessionToken();
+    setSessionCookie(res, ADMIN_SESSION_COOKIE, token);
+    res.setHeader('Cache-Control', 'no-store');
     res.json({
       token,
       source: envPassword ? 'env' : 'claimed',
+      expiresInDays: SESSION_TTL_DAYS,
     });
+  });
+
+  app.get('/api/admin/session', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const cookies = parseCookies(req);
+    const cookieToken = cookies[ADMIN_SESSION_COOKIE];
+    if (!cookieToken || !verifyAdminSessionToken(cookieToken)) {
+      if (cookieToken) clearSessionCookie(res, ADMIN_SESSION_COOKIE);
+      res.json({ authenticated: false });
+      return;
+    }
+    const refreshedToken = signAdminSessionToken();
+    setSessionCookie(res, ADMIN_SESSION_COOKIE, refreshedToken);
+    res.json({
+      authenticated: true,
+      token: refreshedToken,
+      expiresInDays: SESSION_TTL_DAYS,
+    });
+  });
+
+  app.post('/api/admin/logout', (req, res) => {
+    if (!verifySameOriginOrCustomHeader(req)) {
+      res.status(403).json({ error: 'Origem não autorizada.' });
+      return;
+    }
+    clearSessionCookie(res, ADMIN_SESSION_COOKIE);
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ ok: true });
   });
 
   app.get('/api/admin/overview', requireAdmin, (_req, res) => {
@@ -1595,6 +2267,12 @@ async function createServer() {
         adminPasswordFromEnv: isEnvAdminPasswordSet(),
       },
     });
+  });
+
+  app.get('/api/admin/analytics', requireAdmin, (req, res) => {
+    const rawDays = Number(req.query.days || 14);
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(buildAdminAnalyticsPayload(rawDays));
   });
 
   app.get('/api/admin/orders', requireAdmin, (_req, res) => {
@@ -1676,6 +2354,7 @@ async function createServer() {
     }
     if (req.body?.accountType === 'consumer' || req.body?.accountType === 'professional') {
       user.accountType = req.body.accountType;
+      savePersistedUsers();
     }
     res.json({
       customer: {
@@ -1840,6 +2519,8 @@ async function createServer() {
       .replace(/^-|-$/g, '');
     const id = `${slugBase || 'produto'}-${crypto.randomBytes(2).toString('hex')}`;
 
+    const technicalSheet = sanitizeTechnicalSheetInput(req.body?.technicalSheet);
+
     const newProduct: Product = {
       id,
       slug: id,
@@ -1861,6 +2542,7 @@ async function createServer() {
       ...(widthCm !== undefined ? { widthCm } : {}),
       ...(heightCm !== undefined ? { heightCm } : {}),
       ...(lengthCm !== undefined ? { lengthCm } : {}),
+      ...(technicalSheet ? { technicalSheet } : {}),
       variants: [
         {
           id: `${id}-default`,
@@ -2069,6 +2751,55 @@ async function createServer() {
       }
     }
 
+    if (req.body?.technicalSheet === null) {
+      const oldUrl = product.technicalSheet?.url;
+      delete product.technicalSheet;
+      cleanupUnusedLocalSheet(oldUrl);
+    } else if (req.body?.technicalSheet !== undefined) {
+      const nextSheet = sanitizeTechnicalSheetInput(req.body.technicalSheet);
+      if (nextSheet) {
+        const oldUrl = product.technicalSheet?.url;
+        product.technicalSheet = nextSheet;
+        if (oldUrl && oldUrl !== nextSheet.url) {
+          cleanupUnusedLocalSheet(oldUrl);
+        }
+      }
+    }
+
+    savePersistedStoreConfig();
+    res.json({ product });
+  });
+
+  app.put('/api/admin/catalog/:productId/datasheet', requireAdmin, (req, res) => {
+    const productId = String(req.params.productId || '').trim();
+    const product = catalogProducts.find((p) => p.id === productId);
+    if (!product) {
+      res.status(404).json({ error: 'Produto não encontrado.' });
+      return;
+    }
+
+    if (req.body?.remove === true || req.body?.url === null || req.body?.url === '') {
+      const oldUrl = product.technicalSheet?.url;
+      delete product.technicalSheet;
+      cleanupUnusedLocalSheet(oldUrl);
+      savePersistedStoreConfig();
+      res.json({ product });
+      return;
+    }
+
+    const nextSheet = sanitizeTechnicalSheetInput(req.body);
+    if (!nextSheet) {
+      res.status(400).json({
+        error: 'Informe um PDF enviado pelo painel ou uma URL HTTPS pública válida.',
+      });
+      return;
+    }
+
+    const oldUrl = product.technicalSheet?.url;
+    product.technicalSheet = nextSheet;
+    if (oldUrl && oldUrl !== nextSheet.url) {
+      cleanupUnusedLocalSheet(oldUrl);
+    }
     savePersistedStoreConfig();
     res.json({ product });
   });
@@ -2080,7 +2811,9 @@ async function createServer() {
       res.status(404).json({ error: 'Produto não encontrado.' });
       return;
     }
+    const oldSheetUrl = catalogProducts[index]?.technicalSheet?.url;
     catalogProducts.splice(index, 1);
+    cleanupUnusedLocalSheet(oldSheetUrl);
     savePersistedStoreConfig();
     res.json({ ok: true });
   });
@@ -3177,14 +3910,52 @@ async function createServer() {
       }
     }
 
+    savePersistedUsers();
     const token = signSessionToken(user.phone);
+    setSessionCookie(res, USER_SESSION_COOKIE, token);
+    res.setHeader('Cache-Control', 'no-store');
     res.json({
       token,
+      expiresInDays: SESSION_TTL_DAYS,
       user: {
         ...user,
         formattedPhone: formatBrPhoneDisplay(user.phone),
       },
     });
+  });
+
+  app.get('/api/auth/session', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const cookies = parseCookies(req);
+    const cookieToken = cookies[USER_SESSION_COOKIE];
+    const phone = cookieToken ? verifySessionToken(cookieToken) : null;
+    const user = phone ? users.get(phone) : undefined;
+    if (!user) {
+      if (cookieToken) clearSessionCookie(res, USER_SESSION_COOKIE);
+      res.json({ authenticated: false });
+      return;
+    }
+    const refreshedToken = signSessionToken(user.phone);
+    setSessionCookie(res, USER_SESSION_COOKIE, refreshedToken);
+    res.json({
+      authenticated: true,
+      token: refreshedToken,
+      expiresInDays: SESSION_TTL_DAYS,
+      user: {
+        ...user,
+        formattedPhone: formatBrPhoneDisplay(user.phone),
+      },
+    });
+  });
+
+  app.post('/api/auth/logout', (req, res) => {
+    if (!verifySameOriginOrCustomHeader(req)) {
+      res.status(403).json({ error: 'Origem não autorizada.' });
+      return;
+    }
+    clearSessionCookie(res, USER_SESSION_COOKIE);
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ ok: true });
   });
 
   // 3. Authenticated User Profile
@@ -3237,6 +4008,7 @@ async function createServer() {
       }
     }
 
+    savePersistedUsers();
     res.json({
       user: {
         ...user,
@@ -3450,6 +4222,7 @@ async function createServer() {
     user.document = customerDocument;
     user.accountType = accountType;
     user.savedAddress = address;
+    savePersistedUsers();
 
     // Authoritative server-side price computation
     const resolvedItems: OrderItemRecord[] = [];
@@ -3635,6 +4408,7 @@ async function createServer() {
 
     orders.set(orderNsu, order);
     savePersistedOrders();
+    recordAnalyticsEvent('checkout_start');
 
     res.json({
       mode,

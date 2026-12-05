@@ -154,6 +154,50 @@ export default function App() {
     void fetchLiveCatalog();
   }, [fetchLiveCatalog]);
 
+  useEffect(() => {
+    let active = true;
+    fetch('/api/auth/session', { credentials: 'include' })
+      .then((resp) => (resp.ok ? resp.json() : null))
+      .then((data) => {
+        if (!active || !data?.authenticated || !data.token || !data.user) return;
+        setAuthToken(data.token);
+        setUser(data.user);
+        setAccountProfile(data.user.accountType);
+      })
+      .catch(() => {
+        // Ignore network errors on initial silent session restore
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const trackStoreEvent = useCallback(
+    (type: 'page_view' | 'product_view' | 'add_to_cart', productId?: string) => {
+      void fetch('/api/analytics/event', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ type, ...(productId ? { productId } : {}) }),
+        keepalive: true,
+      }).catch(() => {
+        // Non-blocking telemetry
+      });
+    },
+    []
+  );
+
+  useEffect(() => {
+    if (view === 'store') {
+      trackStoreEvent('page_view');
+    }
+  }, [view, trackStoreEvent]);
+
+  useEffect(() => {
+    if (selectedProduct?.id) {
+      trackStoreEvent('product_view', selectedProduct.id);
+    }
+  }, [selectedProduct?.id, trackStoreEvent]);
+
   const activeHeroBanners = useMemo(() => {
     const visible = storeBanners.heroBanners.filter((b) => b.active);
     return visible.length > 0 ? visible : [DEFAULT_HERO_BANNER];
@@ -315,6 +359,13 @@ export default function App() {
   }
 
   function handleSignOut() {
+    void fetch('/api/auth/logout', {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'X-Requested-With': 'XMLHttpRequest' },
+    }).catch(() => {
+      // Ignore logout network error
+    });
     setAuthToken(null);
     setUser(null);
     setAccountProfile('consumer');
@@ -325,6 +376,7 @@ export default function App() {
   }
 
   function addToCart(productId: string, variantId: string, quantity = 1) {
+    trackStoreEvent('add_to_cart', productId);
     setCart((prev) => {
       const existing = prev.find(
         (item) => item.productId === productId && item.variantId === variantId
@@ -878,6 +930,7 @@ export default function App() {
                           <div className="flex items-center justify-between gap-2 text-xs text-[#71717A]">
                             <span>
                               {product.categoryLabel} · {product.line}
+                              {product.technicalSheet?.url ? ' · Ficha PDF' : ''}
                             </span>
                             {product.tag && (
                               <span className="font-semibold text-[#8C6D32]">
