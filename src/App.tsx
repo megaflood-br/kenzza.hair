@@ -319,7 +319,7 @@ export default function App() {
     }, 2800);
   }
 
-  async function loadUserOrders(token: string) {
+  const loadUserOrders = useCallback(async (token: string) => {
     setOrdersLoading(true);
     try {
       const resp = await fetch('/api/orders', {
@@ -332,13 +332,19 @@ export default function App() {
     } finally {
       setOrdersLoading(false);
     }
-  }
+  }, []);
+
+  const handleRefreshOrders = useCallback(() => {
+    if (authToken) {
+      void loadUserOrders(authToken);
+    }
+  }, [authToken, loadUserOrders]);
 
   useEffect(() => {
     if (accountModalOpen && authToken) {
       void loadUserOrders(authToken);
     }
-  }, [accountModalOpen, authToken]);
+  }, [accountModalOpen, authToken, loadUserOrders]);
 
   function openAccountModal(tab: CustomerAccountTab) {
     setAccountModalTab(tab);
@@ -1397,9 +1403,7 @@ export default function App() {
         onClose={() => setAccountModalOpen(false)}
         onRequestLogin={() => setAuthModalOpen(true)}
         onUserUpdated={handleUserUpdated}
-        onRefreshOrders={() => {
-          if (authToken) void loadUserOrders(authToken);
-        }}
+        onRefreshOrders={handleRefreshOrders}
         onSignOut={handleSignOut}
       />
 

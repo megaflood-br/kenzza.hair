@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import {
   Check,
   CheckCircle2,
@@ -181,14 +181,20 @@ export function CustomerAccountModal({
     }
   }, [authToken]);
 
+  const onRefreshOrdersRef = useRef(onRefreshOrders);
+  onRefreshOrdersRef.current = onRefreshOrders;
+
   useEffect(() => {
     if (open && authToken) {
       void loadTickets();
-      if (activeTab === 'orders') {
-        onRefreshOrders();
-      }
     }
-  }, [open, authToken, activeTab, loadTickets, onRefreshOrders]);
+  }, [open, authToken, loadTickets]);
+
+  useEffect(() => {
+    if (open && authToken && activeTab === 'orders') {
+      onRefreshOrdersRef.current();
+    }
+  }, [open, authToken, activeTab]);
 
   function flashNotice(msg: string) {
     setError(null);
@@ -403,7 +409,7 @@ export function CustomerAccountModal({
       onClick={onClose}
     >
       <div
-        className="relative flex max-h-[92vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl bg-[#FAF9F7] shadow-2xl"
+        className="relative flex max-h-[92vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl bg-[#FAF9F7] shadow-2xl md:h-[min(86vh,720px)]"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Top Modal Header */}
@@ -846,14 +852,15 @@ export function CustomerAccountModal({
                     </div>
                     <button
                       type="button"
+                      disabled={ordersLoading}
                       onClick={onRefreshOrders}
-                      className="rounded-lg border border-[#D9D5CD] bg-white px-3 py-1.5 text-xs font-medium text-[#111113] hover:bg-[#F2F0EC]"
+                      className="rounded-lg border border-[#D9D5CD] bg-white px-3 py-1.5 text-xs font-medium text-[#111113] hover:bg-[#F2F0EC] disabled:opacity-60"
                     >
-                      Atualizar lista
+                      {ordersLoading ? 'Atualizando...' : 'Atualizar lista'}
                     </button>
                   </div>
 
-                  {ordersLoading ? (
+                  {ordersLoading && orders.length === 0 ? (
                     <div className="rounded-xl border border-[#E6E3DD] bg-white p-8 text-center text-xs text-[#71717A]">
                       Carregando seus pedidos...
                     </div>
