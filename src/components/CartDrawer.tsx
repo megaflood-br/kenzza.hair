@@ -61,6 +61,12 @@ export function CartDrawer({
     })
     .filter((x): x is NonNullable<typeof x> => x !== null);
 
+  const totalUnits = resolved.reduce((acc, i) => acc + i.quantity, 0);
+  const salonMinQty = settings?.salonMinOrderQuantity ?? 6;
+  const remainingSalonUnits =
+    accountProfile === 'professional' && salonMinQty > 1
+      ? Math.max(0, salonMinQty - totalUnits)
+      : 0;
   const subtotalCents = resolved.reduce((sum, item) => sum + item.lineTotalCents, 0);
   const pixTotalCents = Math.round(subtotalCents * (1 - pixDiscountRate));
   const remainingForFreeShipping = Math.max(0, freeThresholdCents - subtotalCents);
@@ -129,6 +135,28 @@ export function CartDrawer({
                 style={{ width: `${freeShippingProgress}%` }}
               />
             </div>
+            {accountProfile === 'professional' && salonMinQty > 1 && (
+              <div
+                className={`mt-3 rounded-lg border px-3 py-2 text-[11px] tabular-nums ${
+                  remainingSalonUnits > 0
+                    ? 'border-[#E5C98B] bg-[#FFFBEB] text-[#7A5C24]'
+                    : 'border-[#BBF7D0] bg-[#F0FDF4] text-[#166534]'
+                }`}
+              >
+                {remainingSalonUnits > 0 ? (
+                  <span>
+                    <strong>Pedido mínimo Salão Pro:</strong> {totalUnits} de {salonMinQty}{' '}
+                    unidades (adicione mais <strong>{remainingSalonUnits}</strong> para
+                    finalizar nesta tabela).
+                  </span>
+                ) : (
+                  <span>
+                    <strong>Pedido mínimo Salão Pro atingido</strong> ({totalUnits}/{salonMinQty}{' '}
+                    unidades).
+                  </span>
+                )}
+              </div>
+            )}
           </div>
         )}
 

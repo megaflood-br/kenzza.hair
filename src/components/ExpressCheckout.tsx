@@ -70,6 +70,11 @@ export function ExpressCheckout({
   const enableSms = settings?.enableSms ?? true;
   const basePacCents = settings?.pacPriceCents ?? 1890;
   const baseSedexCents = settings?.sedexPriceCents ?? 3190;
+  const salonMinQty = settings?.salonMinOrderQuantity ?? 6;
+  const requireSalonCnpj = settings?.requireSalonCnpj ?? false;
+  const isSalonApproved = Boolean(
+    user && user.accountType === 'professional' && user.salonStatus === 'approved'
+  );
 
   const [customerName, setCustomerName] = useState(user?.name || '');
   const [customerDocument, setCustomerDocument] = useState(
@@ -638,6 +643,8 @@ export function ExpressCheckout({
                   compact
                   enableWhatsapp={enableWhatsapp}
                   enableSms={enableSms}
+                  requireSalonCnpj={requireSalonCnpj}
+                  salonMinOrderQuantity={salonMinQty}
                 />
               </div>
             ) : (
@@ -649,30 +656,38 @@ export function ExpressCheckout({
                       +55 {user.formattedPhone}
                     </strong>
                   </span>
-                  <div className="flex items-center gap-1 rounded-md bg-white p-0.5">
-                    <button
-                      type="button"
-                      onClick={() => onChangeProfile('consumer')}
-                      className={`rounded px-2.5 py-1 text-[11px] font-semibold transition-colors ${
-                        accountProfile === 'consumer'
-                          ? 'bg-[#111113] text-white'
-                          : 'text-[#52525B] hover:text-[#111113]'
-                      }`}
-                    >
-                      Consumidor
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onChangeProfile('professional')}
-                      className={`rounded px-2.5 py-1 text-[11px] font-semibold transition-colors ${
-                        accountProfile === 'professional'
-                          ? 'bg-[#8C6D32] text-white'
-                          : 'text-[#52525B] hover:text-[#111113]'
-                      }`}
-                    >
-                      Salão Pro (Tabela Exclusiva)
-                    </button>
-                  </div>
+                  {isSalonApproved ? (
+                    <div className="flex items-center gap-1 rounded-md bg-white p-0.5">
+                      <button
+                        type="button"
+                        onClick={() => onChangeProfile('consumer')}
+                        className={`rounded px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                          accountProfile === 'consumer'
+                            ? 'bg-[#111113] text-white'
+                            : 'text-[#52525B] hover:text-[#111113]'
+                        }`}
+                      >
+                        Consumidor
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onChangeProfile('professional')}
+                        className={`rounded px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                          accountProfile === 'professional'
+                            ? 'bg-[#8C6D32] text-white'
+                            : 'text-[#52525B] hover:text-[#111113]'
+                        }`}
+                      >
+                        Salão Pro (Aprovado)
+                      </button>
+                    </div>
+                  ) : (
+                    <span className="rounded-md bg-white px-2.5 py-1 text-[11px] font-semibold text-[#7A5C24]">
+                      {user.salonStatus === 'pending'
+                        ? 'Salão Pro em análise · Compra no varejo'
+                        : 'Tabela Consumidor Final'}
+                    </span>
+                  )}
                 </div>
 
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -700,8 +715,10 @@ export function ExpressCheckout({
                       className="block text-xs font-medium text-[#3F3F46]"
                     >
                       {accountProfile === 'professional'
-                        ? 'CNPJ ou CPF Profissional'
-                        : 'CPF para nota fiscal'}
+                        ? requireSalonCnpj
+                          ? 'CNPJ do Salão (obrigatório)'
+                          : 'CNPJ (opcional) ou CPF Profissional'
+                        : 'CPF ou CNPJ para nota fiscal'}
                     </label>
                     <input
                       id="ck-doc"
@@ -993,23 +1010,63 @@ export function ExpressCheckout({
               </div>
             )}
 
-            {error && (
-              <p role="alert" className="mt-4 text-xs font-medium text-[#B91C1C]">
-                {error}
-              </p>
-            )}
+            {(() => {
+              const totalUnits = resolvedItems.reduce((sum, i) => sum + i.quantity, 0);
+              const belowSalonMin =
+                accountProfile === 'professional' && salonMinQty > 1 && totalUnits < salonMinQty;
+              return (
+                <>
+                  {belowSalonMin && (
+                    <div
+                      role="alert"
+                      className="mt-5 rounded-xl border border-[#E5C98B] bg-[#FFFBEB] p-4 text-xs text-[#7A5C24]"
+                    >
+                      <p className="font-semibold">
+                        Pedido mínimo Salão Pro: {salonMinQty} unidades (você possui {totalUnits})
+                      </p>
+                      <p className="mt-1 leading-relaxed">
+                        Adicione mais {salonMinQty - totalUnits} unidade(s) à sacola para finalizar
+                        com a tabela Salão Pro, ou altere para Consumidor Final.
+                      </p>
+                      <div className="mt-3 flex flex-wrap gap-2">
+                        <button
+                          type="button"
+                          onClick={onBackToStore}
+                          className="rounded-lg bg-[#8C6D32] px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-[#735826]"
+                        >
+                          Adicionar mais itens
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onChangeProfile('consumer')}
+                          className="rounded-lg border border-[#D8C7A4] bg-white px-3 py-1.5 text-[11px] font-semibold text-[#111113] hover:bg-[#FAF9F7]"
+                        >
+                          Comprar como Consumidor Final
+                        </button>
+                      </div>
+                    </div>
+                  )}
 
-            <button
-              type="button"
-              disabled={submitting || !user || resolvedItems.length === 0}
-              onClick={() => void handleCreateInfinitePayCheckout()}
-              className="mt-6 flex w-full items-center justify-center gap-2 rounded-lg bg-[#111113] px-6 py-4 text-sm font-semibold text-white transition-colors hover:bg-[#27272A] disabled:opacity-50"
-            >
-              <Lock className="h-4 w-4 text-[#C9A96E]" />
-              {submitting
-                ? 'Gerando link seguro InfinitePay...'
-                : `Pagar ${formatBRL(finalTotalCents)} com InfinitePay`}
-            </button>
+                  {error && (
+                    <p role="alert" className="mt-4 text-xs font-medium text-[#B91C1C]">
+                      {error}
+                    </p>
+                  )}
+
+                  <button
+                    type="button"
+                    disabled={submitting || !user || resolvedItems.length === 0 || belowSalonMin}
+                    onClick={() => void handleCreateInfinitePayCheckout()}
+                    className="mt-6 flex w-full items-center justify-center gap-2 rounded-lg bg-[#111113] px-6 py-4 text-sm font-semibold text-white transition-colors hover:bg-[#27272A] disabled:opacity-50"
+                  >
+                    <Lock className="h-4 w-4 text-[#C9A96E]" />
+                    {submitting
+                      ? 'Gerando link seguro InfinitePay...'
+                      : `Pagar ${formatBRL(finalTotalCents)} com InfinitePay`}
+                  </button>
+                </>
+              );
+            })()}
           </div>
         </div>
 

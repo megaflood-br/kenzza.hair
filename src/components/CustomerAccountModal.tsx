@@ -15,11 +15,12 @@ import {
   User,
   X,
 } from 'lucide-react';
-import { formatBRL, type AccountProfileType } from '../data/catalog';
+import { formatBRL } from '../data/catalog';
 import {
   maskCep,
   maskCpfCnpj,
   type OrderRecord,
+  type StoreSettings,
   type SupportTicketCategory,
   type SupportTicketRecord,
   type SupportTicketStatus,
@@ -33,6 +34,7 @@ interface CustomerAccountModalProps {
   initialTab: CustomerAccountTab;
   authToken: string | null;
   user: UserProfile | null;
+  settings?: StoreSettings;
   orders: OrderRecord[];
   ordersLoading: boolean;
   onClose: () => void;
@@ -93,6 +95,7 @@ export function CustomerAccountModal({
   initialTab,
   authToken,
   user,
+  settings,
   orders,
   ordersLoading,
   onClose,
@@ -110,8 +113,8 @@ export function CustomerAccountModal({
   const [salonName, setSalonName] = useState('');
   const [email, setEmail] = useState('');
   const [documentInput, setDocumentInput] = useState('');
-  const [accountType, setAccountType] = useState<AccountProfileType>('consumer');
   const [savingProfile, setSavingProfile] = useState(false);
+  const [requestingSalon, setRequestingSalon] = useState(false);
 
   // Address form state
   const [cep, setCep] = useState('');
@@ -152,7 +155,6 @@ export function CustomerAccountModal({
     setSalonName(user.salonName || '');
     setEmail(user.email || '');
     setDocumentInput(user.document ? maskCpfCnpj(user.document) : '');
-    setAccountType(user.accountType || 'consumer');
 
     const addr = user.savedAddress;
     setCep(addr?.cep ? maskCep(addr.cep) : '');
@@ -221,7 +223,6 @@ export function CustomerAccountModal({
           salonName: salonName.trim(),
           email: email.trim(),
           document: documentInput.replace(/\D/g, ''),
-          accountType,
         }),
       });
       const data = await resp.json();
@@ -237,6 +238,61 @@ export function CustomerAccountModal({
       setError('Falha de conexão ao salvar seus dados.');
     } finally {
       setSavingProfile(false);
+    }
+  }
+
+  async function handleRequestSalonApproval() {
+    if (!authToken) return;
+    const cleanedSalon = salonName.trim();
+    const cleanedName = name.trim();
+    const docDigits = documentInput.replace(/\D/g, '');
+    const requireCnpj = Boolean(settings?.requireSalonCnpj);
+
+    if ((cleanedSalon || cleanedName).length < 2) {
+      setError('Informe o nome do seu salão ou razão social antes de enviar para aprovação.');
+      return;
+    }
+    if (requireCnpj && docDigits.length !== 14) {
+      setError('O CNPJ com 14 dígitos é obrigatório para solicitar o cadastro Salão Pro.');
+      return;
+    }
+    if (docDigits.length > 0 && docDigits.length !== 11 && docDigits.length !== 14) {
+      setError('Informe um CNPJ (14 dígitos) ou CPF (11 dígitos) válido.');
+      return;
+    }
+
+    setError(null);
+    setRequestingSalon(true);
+    try {
+      const resp = await fetch('/api/auth/profile', {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({
+          name: cleanedName,
+          salonName: cleanedSalon,
+          email: email.trim(),
+          document: docDigits,
+          requestSalonApproval: true,
+        }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) {
+        setError(data.error || 'Não foi possível enviar sua solicitação de salão.');
+        return;
+      }
+      if (data.user) {
+        onUserUpdated(data.user);
+      }
+      flashNotice(
+        'Solicitação Salão Pro enviada! Assim que o administrador aprovar, os preços exclusivos serão liberados.'
+      );
+    } catch {
+      setError('Falha de conexão ao enviar sua solicitação.');
+    } finally {
+      setRequestingSalon(false);
     }
   }
 
@@ -422,7 +478,11 @@ export function CustomerAccountModal({
               <p className="mt-0.5 text-xs text-[#71717A] tabular-nums">
                 {user.name ? `${user.name} · ` : ''}+55 {user.formattedPhone} ·{' '}
                 <span className="font-medium text-[#8C6D32]">
-                  {user.accountType === 'professional' ? 'Salão Profissional' : 'Consumidor Final'}
+                  {user.accountType === 'professional' && user.salonStatus === 'approved'
+                    ? 'Salão Pro Aprovado'
+                    : user.salonStatus === 'pending'
+                    ? 'Salão Pro em Análise'
+                    : 'Consumidor Final'}
                 </span>
               </p>
             )}
@@ -574,44 +634,71 @@ export function CustomerAccountModal({
                     </p>
                   </div>
 
-                  {/* Account Type Toggle */}
-                  <div>
-                    <span className="block text-xs font-medium text-[#3F3F46]">
-                      Tipo de cadastro
-                    </span>
-                    <div className="mt-2 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                      <button
-                        type="button"
-                        onClick={() => setAccountType('consumer')}
-                        className={`rounded-lg border p-3.5 text-left transition-colors ${
-                          accountType === 'consumer'
-                            ? 'border-[#111113] bg-[#FAF9F7]'
-                            : 'border-[#E6E3DD] bg-white hover:border-[#C7C2B8]'
+                  {/* Salon Pro Approval Status Card */}
+                  {(() => {
+                    const isSalonApproved =
+                      user.accountType === 'professional' && user.salonStatus === 'approved';
+                    const isSalonPending = user.salonStatus === 'pending' && !isSalonApproved;
+                    const isSalonRejected = user.salonStatus === 'rejected' && !isSalonApproved;
+                    const salonMinQty = settings?.salonMinOrderQuantity ?? 6;
+                    const requireCnpj = Boolean(settings?.requireSalonCnpj);
+
+                    return (
+                      <div
+                        className={`rounded-xl border p-4 text-xs ${
+                          isSalonApproved
+                            ? 'border-[#BBF7D0] bg-[#F0FDF4] text-[#166534]'
+                            : isSalonPending
+                            ? 'border-[#E5C98B] bg-[#FFFBEB] text-[#7A5C24]'
+                            : isSalonRejected
+                            ? 'border-[#FECACA] bg-[#FEF2F2] text-[#991B1B]'
+                            : 'border-[#E6E3DD] bg-[#FAF9F7] text-[#3F3F46]'
                         }`}
                       >
-                        <p className="text-xs font-semibold text-[#111113]">Consumidor Final</p>
-                        <p className="mt-0.5 text-[11px] text-[#71717A]">
-                          Compra para uso pessoal com tabela varejo
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <p className="font-semibold">
+                            {isSalonApproved
+                              ? 'Cadastro Salão Pro Aprovado'
+                              : isSalonPending
+                              ? 'Solicitação Salão Pro em Análise'
+                              : isSalonRejected
+                              ? 'Solicitação Salão Pro Recusada'
+                              : 'Perfil Consumidor Final · Quer comprar como Salão Pro?'}
+                          </p>
+                          <span className="rounded-full bg-white/80 px-2.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider">
+                            {isSalonApproved
+                              ? 'Tabela Exclusiva Ativa'
+                              : isSalonPending
+                              ? 'Aguardando Admin'
+                              : isSalonRejected
+                              ? 'Revisar Dados'
+                              : 'Varejo'}
+                          </span>
+                        </div>
+                        <p className="mt-1.5 leading-relaxed opacity-90">
+                          {isSalonApproved
+                            ? `Sua conta está aprovada para comprar na Tabela Salão Pro.${
+                                salonMinQty > 1
+                                  ? ` Pedido mínimo para salão: ${salonMinQty} unidades por compra.`
+                                  : ''
+                              }`
+                            : isSalonPending
+                            ? 'Seu cadastro foi enviado e aguarda aprovação do administrador para liberar os preços exclusivos de salão. Você já pode comprar normalmente na tabela consumidor enquanto aguarda.'
+                            : isSalonRejected
+                            ? 'Sua solicitação anterior não foi aprovada. Revise o nome do salão e o CNPJ abaixo para reenviar para análise.'
+                            : `Preencha o nome do salão e ${
+                                requireCnpj
+                                  ? 'seu CNPJ (obrigatório)'
+                                  : 'seu CNPJ (opcional) ou CPF'
+                              } abaixo e clique em "Solicitar cadastro Salão Pro" para análise do administrador.${
+                                salonMinQty > 1
+                                  ? ` Pedido mínimo para salão: ${salonMinQty} unidades.`
+                                  : ''
+                              }`}
                         </p>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setAccountType('professional')}
-                        className={`rounded-lg border p-3.5 text-left transition-colors ${
-                          accountType === 'professional'
-                            ? 'border-[#8C6D32] bg-[#FAF9F7]'
-                            : 'border-[#E6E3DD] bg-white hover:border-[#C7C2B8]'
-                        }`}
-                      >
-                        <p className="text-xs font-semibold text-[#8C6D32]">
-                          Salão Profissional
-                        </p>
-                        <p className="mt-0.5 text-[11px] text-[#71717A]">
-                          Libera a tabela exclusiva Salão Pro em toda a loja
-                        </p>
-                      </button>
-                    </div>
-                  </div>
+                      </div>
+                    );
+                  })()}
 
                   <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                     <div>
@@ -630,7 +717,7 @@ export function CustomerAccountModal({
 
                     <div>
                       <label htmlFor="acc-salon" className="block text-xs font-medium text-[#3F3F46]">
-                        Nome do salão / empresa (opcional)
+                        Nome do salão / razão social
                       </label>
                       <input
                         id="acc-salon"
@@ -658,7 +745,9 @@ export function CustomerAccountModal({
 
                     <div>
                       <label htmlFor="acc-doc" className="block text-xs font-medium text-[#3F3F46]">
-                        CPF ou CNPJ
+                        {settings?.requireSalonCnpj
+                          ? 'CNPJ (obrigatório p/ Salão) ou CPF'
+                          : 'CNPJ (opcional p/ Salão) ou CPF'}
                       </label>
                       <input
                         id="acc-doc"
@@ -666,7 +755,7 @@ export function CustomerAccountModal({
                         inputMode="numeric"
                         value={documentInput}
                         onChange={(e) => setDocumentInput(maskCpfCnpj(e.target.value))}
-                        placeholder="000.000.000-00 ou 00.000.000/0001-00"
+                        placeholder="00.000.000/0001-00 ou 000.000.000-00"
                         className="mt-1.5 h-10 w-full rounded-lg border border-[#D9D5CD] px-3 font-mono text-sm text-[#111113] tabular-nums focus:border-[#111113] focus:outline-none"
                       />
                     </div>
@@ -676,13 +765,29 @@ export function CustomerAccountModal({
                     <p className="text-xs text-[#71717A] tabular-nums">
                       Celular verificado: <strong className="text-[#111113]">+55 {user.formattedPhone}</strong>
                     </p>
-                    <button
-                      type="submit"
-                      disabled={savingProfile}
-                      className="inline-flex h-10 items-center justify-center rounded-lg bg-[#111113] px-5 text-xs font-semibold text-white transition-colors hover:bg-[#27272A] disabled:opacity-60 whitespace-nowrap"
-                    >
-                      {savingProfile ? 'Salvando...' : 'Salvar dados cadastrais'}
-                    </button>
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      {!(user.accountType === 'professional' && user.salonStatus === 'approved') && (
+                        <button
+                          type="button"
+                          disabled={requestingSalon || savingProfile}
+                          onClick={() => void handleRequestSalonApproval()}
+                          className="inline-flex h-10 items-center justify-center rounded-lg border border-[#8C6D32] bg-[#B8965A]/15 px-4 text-xs font-semibold text-[#7A5C24] transition-colors hover:bg-[#B8965A]/25 disabled:opacity-60 whitespace-nowrap"
+                        >
+                          {requestingSalon
+                            ? 'Enviando...'
+                            : user.salonStatus === 'pending'
+                            ? 'Atualizar solicitação Salão'
+                            : 'Solicitar cadastro Salão Pro'}
+                        </button>
+                      )}
+                      <button
+                        type="submit"
+                        disabled={savingProfile || requestingSalon}
+                        className="inline-flex h-10 items-center justify-center rounded-lg bg-[#111113] px-5 text-xs font-semibold text-white transition-colors hover:bg-[#27272A] disabled:opacity-60 whitespace-nowrap"
+                      >
+                        {savingProfile ? 'Salvando...' : 'Salvar dados cadastrais'}
+                      </button>
+                    </div>
                   </div>
                 </form>
               )}

@@ -59,6 +59,8 @@ export interface SavedAddress {
   state: string;
 }
 
+type SalonApprovalStatus = 'none' | 'pending' | 'approved' | 'rejected';
+
 interface UserRecord {
   phone: string;
   name: string;
@@ -66,9 +68,25 @@ interface UserRecord {
   email: string;
   document: string;
   accountType: AccountProfileType;
+  salonStatus: SalonApprovalStatus;
+  salonRequestedAt?: string;
+  salonApprovedAt?: string;
+  salonReviewNote?: string;
   savedAddress?: SavedAddress;
   createdAt: string;
   lastLoginAt: string;
+}
+
+function isApprovedSalonUser(user: UserRecord | undefined): boolean {
+  return Boolean(user && user.accountType === 'professional' && user.salonStatus === 'approved');
+}
+
+function isValidCnpjDigits(digits: string): boolean {
+  return /^\d{14}$/.test(digits) && !/^(\d)\1{13}$/.test(digits);
+}
+
+function isValidCpfDigits(digits: string): boolean {
+  return /^\d{11}$/.test(digits) && !/^(\d)\1{10}$/.test(digits);
 }
 
 type SupportTicketCategory =
@@ -201,6 +219,8 @@ interface StoreSettingsState {
   professionalDiscountRate: number;
   consumerMarkupPercent: number;
   salonMarkupPercent: number;
+  salonMinOrderQuantity: number;
+  requireSalonCnpj: boolean;
   pixDiscountRate: number;
   freeShippingThresholdCents: number;
   pacPriceCents: number;
@@ -297,6 +317,8 @@ const storeSettings: StoreSettingsState = {
   professionalDiscountRate: PROFESSIONAL_DISCOUNT_RATE,
   consumerMarkupPercent: 100,
   salonMarkupPercent: 50,
+  salonMinOrderQuantity: 6,
+  requireSalonCnpj: false,
   pixDiscountRate: PIX_DISCOUNT_RATE,
   freeShippingThresholdCents: FREE_SHIPPING_THRESHOLD_CENTS,
   pacPriceCents: 1890,
@@ -500,6 +522,16 @@ function loadPersistedStoreConfig(): void {
       }
       if (typeof s.salonMarkupPercent === 'number' && s.salonMarkupPercent >= 0 && s.salonMarkupPercent <= 1000) {
         storeSettings.salonMarkupPercent = Math.round(s.salonMarkupPercent * 100) / 100;
+      }
+      if (
+        Number.isInteger(s.salonMinOrderQuantity) &&
+        (s.salonMinOrderQuantity as number) >= 1 &&
+        (s.salonMinOrderQuantity as number) <= 500
+      ) {
+        storeSettings.salonMinOrderQuantity = s.salonMinOrderQuantity as number;
+      }
+      if (typeof s.requireSalonCnpj === 'boolean') {
+        storeSettings.requireSalonCnpj = s.requireSalonCnpj;
       }
       if (typeof s.pixDiscountRate === 'number' && s.pixDiscountRate >= 0 && s.pixDiscountRate <= 0.25) {
         storeSettings.pixDiscountRate = s.pixDiscountRate;
@@ -710,13 +742,32 @@ function loadPersistedUsers(): void {
     if (Array.isArray(parsed)) {
       for (const user of parsed) {
         if (user && typeof user.phone === 'string' && /^\d{10,11}$/.test(user.phone)) {
+          const rawStatus = (user as Partial<UserRecord>).salonStatus;
+          const resolvedSalonStatus: SalonApprovalStatus =
+            rawStatus === 'approved' ||
+            rawStatus === 'pending' ||
+            rawStatus === 'rejected' ||
+            rawStatus === 'none'
+              ? rawStatus
+              : user.accountType === 'professional'
+              ? 'approved'
+              : 'none';
           users.set(user.phone, {
             phone: user.phone,
             name: typeof user.name === 'string' ? user.name.slice(0, 100) : '',
             salonName: typeof user.salonName === 'string' ? user.salonName.slice(0, 100) : undefined,
             email: typeof user.email === 'string' ? user.email.slice(0, 120) : '',
             document: typeof user.document === 'string' ? user.document.replace(/\D/g, '').slice(0, 14) : '',
-            accountType: user.accountType === 'professional' ? 'professional' : 'consumer',
+            accountType: resolvedSalonStatus === 'approved' ? 'professional' : 'consumer',
+            salonStatus: resolvedSalonStatus,
+            salonRequestedAt:
+              typeof user.salonRequestedAt === 'string' ? user.salonRequestedAt : undefined,
+            salonApprovedAt:
+              typeof user.salonApprovedAt === 'string' ? user.salonApprovedAt : undefined,
+            salonReviewNote:
+              typeof user.salonReviewNote === 'string'
+                ? user.salonReviewNote.slice(0, 240)
+                : undefined,
             savedAddress:
               user.savedAddress && typeof user.savedAddress === 'object'
                 ? user.savedAddress
@@ -2327,7 +2378,7 @@ async function createServer() {
       const phone = verifySessionToken(token);
       if (phone) {
         const connectedUser = users.get(phone);
-        if (connectedUser && connectedUser.accountType === 'professional') {
+        if (isApprovedSalonUser(connectedUser)) {
           isConnectedSalon = true;
         }
       }
@@ -2607,9 +2658,14 @@ async function createServer() {
           totalSpentCents,
         };
       })
-      .sort((a, b) => b.lastLoginAt.localeCompare(a.lastLoginAt));
+      .sort((a, b) => {
+        if (a.salonStatus === 'pending' && b.salonStatus !== 'pending') return -1;
+        if (b.salonStatus === 'pending' && a.salonStatus !== 'pending') return 1;
+        return b.lastLoginAt.localeCompare(a.lastLoginAt);
+      });
 
-    res.json({ customers: customerList });
+    const pendingSalonCount = customerList.filter((c) => c.salonStatus === 'pending').length;
+    res.json({ customers: customerList, pendingSalonCount });
   });
 
   app.patch('/api/admin/customers/:phone', requireAdmin, (req, res) => {
@@ -2623,8 +2679,57 @@ async function createServer() {
       res.status(404).json({ error: 'Cliente não encontrado.' });
       return;
     }
-    if (req.body?.accountType === 'consumer' || req.body?.accountType === 'professional') {
+
+    let changed = false;
+
+    if (typeof req.body?.salonName === 'string') {
+      user.salonName = req.body.salonName.trim().slice(0, 100) || undefined;
+      changed = true;
+    }
+
+    if (typeof req.body?.document === 'string') {
+      const docDigits = req.body.document.replace(/\D/g, '').slice(0, 14);
+      if (docDigits && !isValidCpfDigits(docDigits) && !isValidCnpjDigits(docDigits)) {
+        res.status(400).json({ error: 'Informe um CPF (11 dígitos) ou CNPJ (14 dígitos) válido.' });
+        return;
+      }
+      user.document = docDigits;
+      changed = true;
+    }
+
+    if (typeof req.body?.salonReviewNote === 'string') {
+      user.salonReviewNote = req.body.salonReviewNote.trim().slice(0, 240) || undefined;
+      changed = true;
+    }
+
+    const rawSalonStatus = req.body?.salonStatus;
+    if (
+      rawSalonStatus === 'approved' ||
+      rawSalonStatus === 'rejected' ||
+      rawSalonStatus === 'pending' ||
+      rawSalonStatus === 'none'
+    ) {
+      user.salonStatus = rawSalonStatus;
+      if (rawSalonStatus === 'approved') {
+        user.accountType = 'professional';
+        user.salonApprovedAt = new Date().toISOString();
+      } else {
+        user.accountType = 'consumer';
+        if (rawSalonStatus === 'none') {
+          user.salonApprovedAt = undefined;
+        }
+      }
+      changed = true;
+    } else if (req.body?.accountType === 'consumer' || req.body?.accountType === 'professional') {
       user.accountType = req.body.accountType;
+      user.salonStatus = req.body.accountType === 'professional' ? 'approved' : 'none';
+      if (req.body.accountType === 'professional') {
+        user.salonApprovedAt = new Date().toISOString();
+      }
+      changed = true;
+    }
+
+    if (changed) {
       savePersistedUsers();
     }
     res.json({
@@ -3136,6 +3241,17 @@ async function createServer() {
         return;
       }
       storeSettings.maxInstallments = maxInst;
+    }
+    if (req.body?.salonMinOrderQuantity !== undefined) {
+      const minQty = Number(req.body.salonMinOrderQuantity);
+      if (!Number.isInteger(minQty) || minQty < 1 || minQty > 500) {
+        res.status(400).json({ error: 'Quantidade mínima para Salão deve ser entre 1 e 500 unidades.' });
+        return;
+      }
+      storeSettings.salonMinOrderQuantity = minQty;
+    }
+    if (typeof req.body?.requireSalonCnpj === 'boolean') {
+      storeSettings.requireSalonCnpj = req.body.requireSalonCnpj;
     }
     if (typeof req.body?.enablePix === 'boolean') {
       storeSettings.enablePix = req.body.enablePix;
@@ -4333,9 +4449,24 @@ async function createServer() {
     const code = typeof req.body?.code === 'string' ? req.body.code.replace(/\D/g, '') : '';
     const requestedProfile: AccountProfileType =
       req.body?.accountType === 'professional' ? 'professional' : 'consumer';
+    const rawSalonName =
+      typeof req.body?.salonName === 'string' ? req.body.salonName.trim().slice(0, 100) : '';
+    const rawDocument =
+      typeof req.body?.document === 'string'
+        ? req.body.document.replace(/\D/g, '').slice(0, 14)
+        : '';
 
     if (!challengeId || code.length !== 6) {
       res.status(400).json({ error: 'Informe o código de 6 dígitos enviado.' });
+      return;
+    }
+
+    if (
+      rawDocument &&
+      !isValidCpfDigits(rawDocument) &&
+      !isValidCnpjDigits(rawDocument)
+    ) {
+      res.status(400).json({ error: 'Informe um CNPJ (14 dígitos) ou CPF (11 dígitos) válido.' });
       return;
     }
 
@@ -4375,20 +4506,31 @@ async function createServer() {
     const nowIso = new Date().toISOString();
     let user = users.get(challenge.phone);
     if (!user) {
+      // Never auto-approve Salon Pro: professional requests enter pending admin approval
+      const initialSalonStatus: SalonApprovalStatus =
+        requestedProfile === 'professional' ? 'pending' : 'none';
       user = {
         phone: challenge.phone,
         name: '',
+        salonName: rawSalonName || undefined,
         email: '',
-        document: '',
-        accountType: requestedProfile,
+        document: rawDocument,
+        accountType: 'consumer',
+        salonStatus: initialSalonStatus,
+        salonRequestedAt: initialSalonStatus === 'pending' ? nowIso : undefined,
         createdAt: nowIso,
         lastLoginAt: nowIso,
       };
       users.set(challenge.phone, user);
     } else {
       user.lastLoginAt = nowIso;
-      if (requestedProfile === 'professional') {
-        user.accountType = 'professional';
+      if (rawSalonName) user.salonName = rawSalonName;
+      if (rawDocument) user.document = rawDocument;
+      if (requestedProfile === 'professional' && !isApprovedSalonUser(user)) {
+        user.accountType = 'consumer';
+        user.salonStatus = 'pending';
+        user.salonRequestedAt = nowIso;
+        user.salonReviewNote = undefined;
       }
     }
 
@@ -4479,15 +4621,39 @@ async function createServer() {
     }
     if (typeof req.body?.document === 'string') {
       const docDigits = req.body.document.replace(/\D/g, '').slice(0, 14);
-      if (docDigits && docDigits.length !== 11 && docDigits.length !== 14) {
+      if (docDigits && !isValidCpfDigits(docDigits) && !isValidCnpjDigits(docDigits)) {
         res.status(400).json({ error: 'Informe um CPF (11 dígitos) ou CNPJ (14 dígitos) válido.' });
         return;
       }
       user.document = docDigits;
     }
-    if (req.body?.accountType === 'consumer' || req.body?.accountType === 'professional') {
-      user.accountType = req.body.accountType;
+
+    // Salon Pro approval is strictly admin-controlled; customers may only submit/cancel a request
+    const wantsSalonRequest =
+      req.body?.requestSalonApproval === true || req.body?.accountType === 'professional';
+    if (wantsSalonRequest && !isApprovedSalonUser(user)) {
+      const effectiveSalonName = (user.salonName || user.name || '').trim();
+      if (effectiveSalonName.length < 2) {
+        res.status(400).json({
+          error: 'Informe o nome do salão ou razão social para solicitar o cadastro Salão Pro.',
+        });
+        return;
+      }
+      if (storeSettings.requireSalonCnpj && !isValidCnpjDigits(user.document)) {
+        res.status(400).json({
+          error: 'O CNPJ (14 dígitos) é obrigatório para solicitar o cadastro Salão Pro.',
+        });
+        return;
+      }
+      user.accountType = 'consumer';
+      user.salonStatus = 'pending';
+      user.salonRequestedAt = new Date().toISOString();
+      user.salonReviewNote = undefined;
+    } else if (req.body?.cancelSalonRequest === true && user.salonStatus === 'pending') {
+      user.salonStatus = 'none';
+      user.accountType = 'consumer';
     }
+
     if (req.body?.savedAddress && typeof req.body.savedAddress === 'object') {
       const addr = req.body.savedAddress;
       const cepDigits = typeof addr.cep === 'string' ? addr.cep.replace(/\D/g, '').slice(0, 8) : '';
@@ -4601,7 +4767,7 @@ async function createServer() {
       const phone = verifySessionToken(token);
       if (phone) {
         const connectedUser = users.get(phone);
-        if (connectedUser && connectedUser.accountType === 'professional') {
+        if (isApprovedSalonUser(connectedUser)) {
           accountType = 'professional';
         }
       }
@@ -4664,10 +4830,16 @@ async function createServer() {
     const customerDocument = String(req.body?.customerDocument || user.document || '')
       .replace(/\D/g, '')
       .slice(0, 14);
+    const requestedProfessional = req.body?.accountType === 'professional';
+    if (requestedProfessional && !isApprovedSalonUser(user)) {
+      res.status(403).json({
+        error:
+          'Seu cadastro de Salão ainda aguarda aprovação do administrador para comprar com a tabela Salão Pro.',
+      });
+      return;
+    }
     const accountType: AccountProfileType =
-      user.accountType === 'professional' && req.body?.accountType === 'professional'
-        ? 'professional'
-        : 'consumer';
+      requestedProfessional && isApprovedSalonUser(user) ? 'professional' : 'consumer';
     const paymentMethod: 'pix' | 'credit_card' =
       req.body?.paymentMethod === 'credit_card' ? 'credit_card' : 'pix';
     if (paymentMethod === 'pix' && !storeSettings.enablePix) {
@@ -4691,12 +4863,18 @@ async function createServer() {
       res.status(400).json({ error: 'Informe seu nome completo ou razão social.' });
       return;
     }
-    if (customerDocument.length !== 11 && customerDocument.length !== 14) {
+    if (!isValidCpfDigits(customerDocument) && !isValidCnpjDigits(customerDocument)) {
       res.status(400).json({ error: 'Informe um CPF (11 dígitos) ou CNPJ (14 dígitos) válido.' });
       return;
     }
-    if (accountType === 'professional' && customerDocument.length !== 14 && customerDocument.length !== 11) {
-      res.status(400).json({ error: 'Informe um CNPJ ou CPF profissional válido.' });
+    if (
+      accountType === 'professional' &&
+      storeSettings.requireSalonCnpj &&
+      !isValidCnpjDigits(customerDocument)
+    ) {
+      res.status(400).json({
+        error: 'Para compras na tabela Salão Pro, informe um CNPJ válido (14 dígitos).',
+      });
       return;
     }
 
@@ -4717,10 +4895,9 @@ async function createServer() {
       state: String(addr.state || '').trim().toUpperCase().slice(0, 2),
     };
 
-    // Persist customer data for 1-click next purchase
+    // Persist customer contact/address data (never mutate admin-controlled accountType/salonStatus)
     user.name = customerName;
     user.document = customerDocument;
-    user.accountType = accountType;
     user.savedAddress = address;
     savePersistedUsers();
 
@@ -4733,13 +4910,15 @@ async function createServer() {
       unitPriceCents: number;
     }> = [];
     let subtotalCents = 0;
+    let totalUnits = 0;
+    const maxPerItem = accountType === 'professional' ? 500 : 50;
 
     for (const item of rawItems) {
       const productId = typeof item?.productId === 'string' ? item.productId : '';
       const variantId = typeof item?.variantId === 'string' ? item.variantId : '';
       const quantity = Number(item?.quantity);
 
-      if (!Number.isInteger(quantity) || quantity < 1 || quantity > 50) {
+      if (!Number.isInteger(quantity) || quantity < 1 || quantity > maxPerItem) {
         res.status(400).json({ error: 'Quantidade de item inválida.' });
         return;
       }
@@ -4753,6 +4932,7 @@ async function createServer() {
       const unitPriceCents = getLiveUnitPriceCents(found.variant, accountType);
       const totalPriceCents = unitPriceCents * quantity;
       subtotalCents += totalPriceCents;
+      totalUnits += quantity;
 
       shippingCalcItems.push({
         product: found.product,
@@ -4771,6 +4951,17 @@ async function createServer() {
         unitPriceCents,
         totalPriceCents,
       });
+    }
+
+    if (
+      accountType === 'professional' &&
+      storeSettings.salonMinOrderQuantity > 1 &&
+      totalUnits < storeSettings.salonMinOrderQuantity
+    ) {
+      res.status(400).json({
+        error: `Pedido mínimo para compra Salão Pro é de ${storeSettings.salonMinOrderQuantity} unidade(s). Sua sacola possui ${totalUnits} unidade(s).`,
+      });
+      return;
     }
 
     // Authoritative server-side shipping resolution (Melhor Envio or fallback)

@@ -42,11 +42,13 @@ import {
   DEFAULT_STORE_CATEGORIES,
   DEFAULT_STORE_THEME,
   maskBrPhone,
+  maskCpfCnpj,
   type AdminAnalyticsPayload,
   type AdminCustomerRecord,
   type AdminIntegrationsConfig,
   type IntegrationStatus,
   type OrderRecord,
+  type SalonApprovalStatus,
   type StoreBannersConfig,
   type StoreCategoryRecord,
   type StoreSettings,
@@ -114,6 +116,8 @@ export function AdminPanel({ onBackToStore, onCatalogMutated }: AdminPanelProps)
     professionalDiscountRate: 0.25,
     consumerMarkupPercent: 100,
     salonMarkupPercent: 50,
+    salonMinOrderQuantity: 6,
+    requireSalonCnpj: false,
     pixDiscountRate: 0.05,
     freeShippingThresholdCents: 29900,
     pacPriceCents: 1890,
@@ -180,11 +184,16 @@ export function AdminPanel({ onBackToStore, onCatalogMutated }: AdminPanelProps)
 
   // Settings draft inputs
   const [proDiscountInput, setProDiscountInput] = useState('25');
+  const [salonMinQtyInput, setSalonMinQtyInput] = useState('6');
+  const [requireSalonCnpjInput, setRequireSalonCnpjInput] = useState(false);
   const [pixDiscountInput, setPixDiscountInput] = useState('5');
   const [freeShipInput, setFreeShipInput] = useState('299.00');
   const [pacInput, setPacInput] = useState('18.90');
   const [sedexInput, setSedexInput] = useState('31.90');
   const [maxInstallmentsInput, setMaxInstallmentsInput] = useState('12');
+  const [customerFilter, setCustomerFilter] = useState<
+    'all' | 'pending' | 'approved' | 'consumer'
+  >('all');
 
   // Bulk percentage reprice over purchase cost
   const [bulkConsumerPct, setBulkConsumerPct] = useState('100');
@@ -307,6 +316,8 @@ export function AdminPanel({ onBackToStore, onCatalogMutated }: AdminPanelProps)
             setTheme((prev) => ({ ...prev, ...ov.theme }));
           }
           setProDiscountInput(String(Math.round(ov.settings.professionalDiscountRate * 100)));
+          setSalonMinQtyInput(String(ov.settings.salonMinOrderQuantity ?? 6));
+          setRequireSalonCnpjInput(Boolean(ov.settings.requireSalonCnpj));
           setPixDiscountInput(String(Math.round(ov.settings.pixDiscountRate * 100)));
           setFreeShipInput((ov.settings.freeShippingThresholdCents / 100).toFixed(2));
           setPacInput(((ov.settings.pacPriceCents ?? 1890) / 100).toFixed(2));
@@ -459,9 +470,11 @@ export function AdminPanel({ onBackToStore, onCatalogMutated }: AdminPanelProps)
     }
   }
 
-  async function handleToggleCustomerType(customer: AdminCustomerRecord) {
+  async function handleUpdateSalonStatus(
+    customer: AdminCustomerRecord,
+    nextStatus: SalonApprovalStatus
+  ) {
     if (!adminToken) return;
-    const nextType = customer.accountType === 'professional' ? 'consumer' : 'professional';
     setSavingKey(customer.phone);
     try {
       const resp = await fetch(
@@ -472,16 +485,21 @@ export function AdminPanel({ onBackToStore, onCatalogMutated }: AdminPanelProps)
             'Content-Type': 'application/json',
             Authorization: `Bearer ${adminToken}`,
           },
-          body: JSON.stringify({ accountType: nextType }),
+          body: JSON.stringify({ salonStatus: nextStatus }),
         }
       );
       if (resp.ok) {
-        flash(
-          `Perfil de +55 ${customer.formattedPhone} alterado para ${
-            nextType === 'professional' ? 'Salão Profissional' : 'Consumidor Final'
-          }.`
-        );
+        const labelMap: Record<SalonApprovalStatus, string> = {
+          approved: 'aprovado como Salão Pro',
+          rejected: 'recusado para tabela Salão Pro',
+          pending: 'marcado como pendente de análise',
+          none: 'alterado para Consumidor Final',
+        };
+        flash(`Cadastro de +55 ${customer.formattedPhone} ${labelMap[nextStatus]}.`);
         await loadAllAdminData(adminToken);
+      } else {
+        const data = await resp.json().catch(() => null);
+        flashError(data?.error || 'Não foi possível atualizar o status do cadastro.');
       }
     } finally {
       setSavingKey(null);
@@ -575,6 +593,7 @@ export function AdminPanel({ onBackToStore, onCatalogMutated }: AdminPanelProps)
     if (e) e.preventDefault();
     if (!adminToken) return;
     const proRate = Number(proDiscountInput.replace(',', '.')) / 100;
+    const minSalonQty = Math.floor(Number(salonMinQtyInput));
     const pixRate = Number(pixDiscountInput.replace(',', '.')) / 100;
     const freeCents = Math.round(Number(freeShipInput.replace(',', '.')) * 100);
     const pacCents = Math.round(Number(pacInput.replace(',', '.')) * 100);
@@ -591,6 +610,8 @@ export function AdminPanel({ onBackToStore, onCatalogMutated }: AdminPanelProps)
         },
         body: JSON.stringify({
           professionalDiscountRate: proRate,
+          salonMinOrderQuantity: minSalonQty,
+          requireSalonCnpj: overrides?.requireSalonCnpj ?? requireSalonCnpjInput,
           pixDiscountRate: pixRate,
           freeShippingThresholdCents: freeCents,
           pacPriceCents: pacCents,
@@ -608,7 +629,9 @@ export function AdminPanel({ onBackToStore, onCatalogMutated }: AdminPanelProps)
         return;
       }
       setSettings(data.settings);
-      flash('Regras de pagamento, frete e canais salvas.');
+      setSalonMinQtyInput(String(data.settings.salonMinOrderQuantity ?? 6));
+      setRequireSalonCnpjInput(Boolean(data.settings.requireSalonCnpj));
+      flash('Regras comerciais, Salão Pro, frete e canais salvas.');
       onCatalogMutated();
     } finally {
       setSavingKey(null);
@@ -952,6 +975,7 @@ export function AdminPanel({ onBackToStore, onCatalogMutated }: AdminPanelProps)
   const openTicketsCount = tickets.filter(
     (t) => t.status === 'open' || t.status === 'in_progress'
   ).length;
+  const pendingSalonCount = customers.filter((c) => c.salonStatus === 'pending').length;
 
   const navItems: Array<{ id: AdminTab; label: string; icon: typeof LayoutDashboard }> = [
     { id: 'overview', label: 'Visão Geral', icon: LayoutDashboard },
@@ -961,7 +985,14 @@ export function AdminPanel({ onBackToStore, onCatalogMutated }: AdminPanelProps)
     { id: 'datasheets', label: 'Fichas Técnicas', icon: FileText },
     { id: 'banners', label: 'Banners da Loja', icon: ImageIcon },
     { id: 'appearance', label: 'Aparência & Logo', icon: Palette },
-    { id: 'customers', label: 'Clientes & Salões', icon: Users },
+    {
+      id: 'customers',
+      label:
+        pendingSalonCount > 0
+          ? `Clientes & Salões (${pendingSalonCount})`
+          : 'Clientes & Salões',
+      icon: Users,
+    },
     {
       id: 'tickets',
       label: openTicketsCount > 0 ? `Chamados (${openTicketsCount})` : 'Chamados',
@@ -1239,6 +1270,60 @@ export function AdminPanel({ onBackToStore, onCatalogMutated }: AdminPanelProps)
                       onChange={(e) => setSedexInput(e.target.value)}
                       className="mt-1.5 w-full rounded-lg border border-[#D9D5CD] px-3 py-2 font-mono text-sm tabular-nums focus:border-[#111113] focus:outline-none"
                     />
+                  </div>
+                </div>
+
+                {/* Salon Pro Governance Rules */}
+                <div className="mt-6 border-t border-[#F2F0EC] pt-5">
+                  <p className="text-xs font-semibold uppercase tracking-wider text-[#8C6D32]">
+                    Regras de Compra para Salão Pro (Aprovação Obrigatória)
+                  </p>
+                  <div className="mt-3.5 grid grid-cols-1 gap-4 sm:grid-cols-2">
+                    <div>
+                      <label
+                        htmlFor="set-salon-min-qty"
+                        className="block text-xs font-medium text-[#3F3F46]"
+                      >
+                        Quantidade mínima por pedido Salão (unidades)
+                      </label>
+                      <input
+                        id="set-salon-min-qty"
+                        type="number"
+                        min={1}
+                        max={500}
+                        step={1}
+                        value={salonMinQtyInput}
+                        onChange={(e) => setSalonMinQtyInput(e.target.value)}
+                        className="mt-1.5 w-full rounded-lg border border-[#D9D5CD] px-3 py-2 font-mono text-sm tabular-nums focus:border-[#111113] focus:outline-none"
+                      />
+                      <p className="mt-1 text-[11px] text-[#71717A]">
+                        Bloqueia finalização na tabela Salão Pro abaixo desta quantidade total de unidades.
+                      </p>
+                    </div>
+                    <div>
+                      <label
+                        htmlFor="set-salon-cnpj-req"
+                        className="block text-xs font-medium text-[#3F3F46]"
+                      >
+                        Campo CNPJ para cadastro e compra Salão
+                      </label>
+                      <select
+                        id="set-salon-cnpj-req"
+                        value={requireSalonCnpjInput ? 'required' : 'optional'}
+                        onChange={(e) => setRequireSalonCnpjInput(e.target.value === 'required')}
+                        className="mt-1.5 w-full rounded-lg border border-[#D9D5CD] bg-white px-3 py-2 text-sm text-[#111113] focus:border-[#111113] focus:outline-none"
+                      >
+                        <option value="optional">
+                          CNPJ opcional (salão pode informar CNPJ ou CPF)
+                        </option>
+                        <option value="required">
+                          CNPJ obrigatório (exige 14 dígitos para Salão Pro)
+                        </option>
+                      </select>
+                      <p className="mt-1 text-[11px] text-[#71717A]">
+                        Define se o salão precisa preencher CNPJ obrigatoriamente ao solicitar aprovação e finalizar pedidos.
+                      </p>
+                    </div>
                   </div>
                 </div>
               </form>
@@ -1748,71 +1833,232 @@ export function AdminPanel({ onBackToStore, onCatalogMutated }: AdminPanelProps)
             </div>
           )}
 
-          {/* TAB: CUSTOMERS */}
-          {activeTab === 'customers' && (
-            <div className="overflow-x-auto rounded-xl border border-[#E6E3DD] bg-white">
-              {customers.length === 0 ? (
-                <div className="p-10 text-center">
-                  <p className="text-sm font-semibold text-[#111113]">
-                    Nenhum cliente autenticado ainda
-                  </p>
-                  <p className="mt-1 text-xs text-[#71717A]">
-                    Assim que um cliente entrar via código WhatsApp ou SMS, ele aparecerá aqui para gestão de tabela Salão Pro.
+          {/* TAB: CUSTOMERS & SALON APPROVALS */}
+          {activeTab === 'customers' && (() => {
+            const approvedCount = customers.filter(
+              (c) => c.accountType === 'professional' && c.salonStatus === 'approved'
+            ).length;
+            const consumerCount = customers.filter(
+              (c) => c.salonStatus !== 'pending' && c.salonStatus !== 'approved'
+            ).length;
+            const filteredCustomers = customers.filter((c) => {
+              if (customerFilter === 'pending') return c.salonStatus === 'pending';
+              if (customerFilter === 'approved') {
+                return c.accountType === 'professional' && c.salonStatus === 'approved';
+              }
+              if (customerFilter === 'consumer') {
+                return c.salonStatus !== 'pending' && c.salonStatus !== 'approved';
+              }
+              return true;
+            });
+
+            return (
+              <div className="space-y-4">
+                {pendingSalonCount > 0 && (
+                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E5C98B] bg-[#FFFBEB] px-5 py-3.5 text-xs text-[#7A5C24]">
+                    <div>
+                      <p className="font-semibold">
+                        {pendingSalonCount} solicitação(ões) de cadastro Salão Pro aguardando sua aprovação
+                      </p>
+                      <p className="mt-0.5 text-[11px] opacity-85">
+                        Os preços exclusivos de salão permanecem bloqueados até que você aprove o cadastro abaixo.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setCustomerFilter('pending')}
+                      className="rounded-lg bg-[#8C6D32] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#735826] whitespace-nowrap"
+                    >
+                      Ver pendentes ({pendingSalonCount})
+                    </button>
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="inline-flex flex-wrap rounded-lg bg-[#EFECE6] p-1 text-xs">
+                    {(
+                      [
+                        { id: 'all', label: `Todos (${customers.length})` },
+                        { id: 'pending', label: `Pendentes Salão (${pendingSalonCount})` },
+                        { id: 'approved', label: `Salões Aprovados (${approvedCount})` },
+                        { id: 'consumer', label: `Consumidores (${consumerCount})` },
+                      ] as const
+                    ).map((tab) => (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        onClick={() => setCustomerFilter(tab.id)}
+                        className={`rounded-md px-3 py-1.5 font-semibold transition-colors whitespace-nowrap ${
+                          customerFilter === tab.id
+                            ? 'bg-white text-[#111113] shadow-sm'
+                            : 'text-[#52525B] hover:text-[#111113]'
+                        }`}
+                      >
+                        {tab.label}
+                      </button>
+                    ))}
+                  </div>
+                  <p className="text-xs text-[#71717A] tabular-nums">
+                    Pedido mínimo Salão:{' '}
+                    <strong className="text-[#111113]">
+                      {settings.salonMinOrderQuantity ?? 6} un.
+                    </strong>{' '}
+                    · CNPJ:{' '}
+                    <strong className="text-[#111113]">
+                      {settings.requireSalonCnpj ? 'Obrigatório' : 'Opcional'}
+                    </strong>
                   </p>
                 </div>
-              ) : (
-                <table className="w-full border-collapse text-left text-xs">
-                  <thead>
-                    <tr className="border-b border-[#E6E3DD] bg-[#FAF9F7] text-[#52525B]">
-                      <th className="px-4 py-3 font-semibold">Cliente</th>
-                      <th className="px-4 py-3 font-semibold">WhatsApp / Celular</th>
-                      <th className="px-4 py-3 font-semibold">CPF / CNPJ</th>
-                      <th className="px-4 py-3 text-right font-semibold">Pedidos</th>
-                      <th className="px-4 py-3 text-right font-semibold">Total Comprado</th>
-                      <th className="px-4 py-3 text-right font-semibold">Tabela</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[#F2F0EC]">
-                    {customers.map((customer) => (
-                      <tr key={customer.phone} className="hover:bg-[#FAF9F7]">
-                        <td className="px-4 py-3 font-semibold text-[#111113]">
-                          {customer.name || 'Sem nome preenchido'}
-                        </td>
-                        <td className="px-4 py-3 font-mono text-[#52525B] tabular-nums">
-                          +55 {customer.formattedPhone}
-                        </td>
-                        <td className="px-4 py-3 font-mono text-[#52525B] tabular-nums">
-                          {customer.document || '—'}
-                        </td>
-                        <td className="px-4 py-3 text-right font-mono tabular-nums">
-                          {customer.ordersCount}
-                        </td>
-                        <td className="px-4 py-3 text-right font-mono font-semibold text-[#111113] tabular-nums">
-                          {formatBRL(customer.totalSpentCents)}
-                        </td>
-                        <td className="px-4 py-3 text-right">
-                          <button
-                            type="button"
-                            disabled={savingKey === customer.phone}
-                            onClick={() => void handleToggleCustomerType(customer)}
-                            className={`rounded-md border px-2.5 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap ${
-                              customer.accountType === 'professional'
-                                ? 'border-[#8C6D32] bg-[#B8965A]/15 text-[#7A5C24]'
-                                : 'border-[#D9D5CD] bg-white text-[#52525B] hover:border-[#111113]'
-                            }`}
-                          >
-                            {customer.accountType === 'professional'
-                              ? 'Salão Pro (Ativo)'
-                              : 'Consumidor · Promover Pro'}
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              )}
-            </div>
-          )}
+
+                <div className="overflow-x-auto rounded-xl border border-[#E6E3DD] bg-white">
+                  {filteredCustomers.length === 0 ? (
+                    <div className="p-10 text-center">
+                      <p className="text-sm font-semibold text-[#111113]">
+                        Nenhum cliente encontrado neste filtro
+                      </p>
+                      <p className="mt-1 text-xs text-[#71717A]">
+                        Assim que clientes entrarem via WhatsApp/SMS ou solicitarem aprovação Salão Pro, eles aparecerão aqui.
+                      </p>
+                    </div>
+                  ) : (
+                    <table className="w-full border-collapse text-left text-xs">
+                      <thead>
+                        <tr className="border-b border-[#E6E3DD] bg-[#FAF9F7] text-[#52525B]">
+                          <th className="px-4 py-3 font-semibold">Cliente / Salão</th>
+                          <th className="px-4 py-3 font-semibold">WhatsApp / Celular</th>
+                          <th className="px-4 py-3 font-semibold">CNPJ / CPF</th>
+                          <th className="px-4 py-3 text-right font-semibold">Pedidos</th>
+                          <th className="px-4 py-3 font-semibold">Status Salão Pro</th>
+                          <th className="px-4 py-3 text-right font-semibold">Aprovação</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[#F2F0EC]">
+                        {filteredCustomers.map((customer) => {
+                          const status =
+                            customer.salonStatus ||
+                            (customer.accountType === 'professional' ? 'approved' : 'none');
+                          const isApproved =
+                            customer.accountType === 'professional' && status === 'approved';
+                          const docFormatted = customer.document
+                            ? maskCpfCnpj(customer.document)
+                            : '—';
+                          const docTypeLabel =
+                            customer.document?.length === 14
+                              ? 'CNPJ'
+                              : customer.document?.length === 11
+                              ? 'CPF'
+                              : '';
+
+                          return (
+                            <tr key={customer.phone} className="hover:bg-[#FAF9F7]">
+                              <td className="px-4 py-3">
+                                <p className="font-semibold text-[#111113]">
+                                  {customer.salonName || customer.name || 'Sem nome preenchido'}
+                                </p>
+                                {customer.salonName && customer.name && (
+                                  <p className="mt-0.5 text-[11px] text-[#71717A]">
+                                    Resp.: {customer.name}
+                                  </p>
+                                )}
+                              </td>
+                              <td className="px-4 py-3 font-mono text-[#52525B] tabular-nums">
+                                +55 {customer.formattedPhone}
+                              </td>
+                              <td className="px-4 py-3 font-mono text-[#52525B] tabular-nums">
+                                <span>{docFormatted}</span>
+                                {docTypeLabel && (
+                                  <span className="ml-1.5 rounded bg-[#F2F0EC] px-1.5 py-0.5 font-sans text-[10px] font-semibold text-[#52525B]">
+                                    {docTypeLabel}
+                                  </span>
+                                )}
+                              </td>
+                              <td className="px-4 py-3 text-right font-mono tabular-nums">
+                                <span className="font-semibold text-[#111113]">
+                                  {customer.ordersCount}
+                                </span>
+                                <span className="block text-[11px] text-[#71717A]">
+                                  {formatBRL(customer.totalSpentCents)}
+                                </span>
+                              </td>
+                              <td className="px-4 py-3">
+                                {status === 'pending' ? (
+                                  <span className="inline-flex rounded-full bg-[#FEF3C7] px-2.5 py-0.5 text-[11px] font-semibold text-[#92400E]">
+                                    Aguardando aprovação
+                                  </span>
+                                ) : isApproved ? (
+                                  <span className="inline-flex rounded-full bg-[#DCFCE7] px-2.5 py-0.5 text-[11px] font-semibold text-[#166534]">
+                                    Salão Aprovado
+                                  </span>
+                                ) : status === 'rejected' ? (
+                                  <span className="inline-flex rounded-full bg-[#FEE2E2] px-2.5 py-0.5 text-[11px] font-semibold text-[#991B1B]">
+                                    Recusado
+                                  </span>
+                                ) : (
+                                  <span className="inline-flex rounded-full bg-[#F2F0EC] px-2.5 py-0.5 text-[11px] font-medium text-[#52525B]">
+                                    Consumidor Final
+                                  </span>
+                                )}
+                              </td>
+                              <td className="px-4 py-3 text-right">
+                                <div className="inline-flex items-center justify-end gap-1.5">
+                                  {status === 'pending' ? (
+                                    <>
+                                      <button
+                                        type="button"
+                                        disabled={savingKey === customer.phone}
+                                        onClick={() =>
+                                          void handleUpdateSalonStatus(customer, 'approved')
+                                        }
+                                        className="rounded-md bg-[#15803D] px-2.5 py-1.5 text-[11px] font-semibold text-white transition-colors hover:bg-[#166534] disabled:opacity-50 whitespace-nowrap"
+                                      >
+                                        Aprovar Salão
+                                      </button>
+                                      <button
+                                        type="button"
+                                        disabled={savingKey === customer.phone}
+                                        onClick={() =>
+                                          void handleUpdateSalonStatus(customer, 'rejected')
+                                        }
+                                        className="rounded-md border border-[#FECACA] bg-white px-2.5 py-1.5 text-[11px] font-semibold text-[#B91C1C] transition-colors hover:bg-[#FEF2F2] disabled:opacity-50 whitespace-nowrap"
+                                      >
+                                        Recusar
+                                      </button>
+                                    </>
+                                  ) : isApproved ? (
+                                    <button
+                                      type="button"
+                                      disabled={savingKey === customer.phone}
+                                      onClick={() =>
+                                        void handleUpdateSalonStatus(customer, 'none')
+                                      }
+                                      className="rounded-md border border-[#D9D5CD] bg-white px-2.5 py-1.5 text-[11px] font-semibold text-[#52525B] transition-colors hover:border-[#B91C1C] hover:text-[#B91C1C] disabled:opacity-50 whitespace-nowrap"
+                                    >
+                                      Revogar Salão
+                                    </button>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      disabled={savingKey === customer.phone}
+                                      onClick={() =>
+                                        void handleUpdateSalonStatus(customer, 'approved')
+                                      }
+                                      className="rounded-md border border-[#8C6D32] bg-[#B8965A]/15 px-2.5 py-1.5 text-[11px] font-semibold text-[#7A5C24] transition-colors hover:bg-[#B8965A]/25 disabled:opacity-50 whitespace-nowrap"
+                                    >
+                                      Aprovar Salão
+                                    </button>
+                                  )}
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  )}
+                </div>
+              </div>
+            );
+          })()}
 
           {/* TAB: TECHNICAL DATASHEETS (PDF) */}
           {activeTab === 'datasheets' && adminToken && (

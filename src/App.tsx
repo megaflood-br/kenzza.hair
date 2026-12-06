@@ -98,6 +98,8 @@ export default function App() {
     professionalDiscountRate: PROFESSIONAL_DISCOUNT_RATE,
     consumerMarkupPercent: 100,
     salonMarkupPercent: 50,
+    salonMinOrderQuantity: 6,
+    requireSalonCnpj: false,
     pixDiscountRate: PIX_DISCOUNT_RATE,
     freeShippingThresholdCents: FREE_SHIPPING_THRESHOLD_CENTS,
     pacPriceCents: 1890,
@@ -181,8 +183,11 @@ export default function App() {
     };
   }, [accountMenuOpen, hairMenuOpen]);
 
-  // Salon pricing is strictly locked unless customer account is connected
-  const isSalonConnected = Boolean(user && authToken && user.accountType === 'professional');
+  // Salon pricing is strictly locked unless customer account is connected AND approved by admin
+  const isSalonConnected = Boolean(
+    user && authToken && user.accountType === 'professional' && user.salonStatus === 'approved'
+  );
+  const isSalonPending = Boolean(user && user.salonStatus === 'pending' && !isSalonConnected);
   const effectiveProfile: AccountProfileType =
     isSalonConnected && accountProfile === 'professional' ? 'professional' : 'consumer';
 
@@ -277,7 +282,11 @@ export default function App() {
         if (!active || !data?.authenticated || !data.token || !data.user) return;
         setAuthToken(data.token);
         setUser(data.user);
-        setAccountProfile(data.user.accountType);
+        setAccountProfile(
+          data.user.accountType === 'professional' && data.user.salonStatus === 'approved'
+            ? 'professional'
+            : 'consumer'
+        );
       })
       .catch(() => {
         // Ignore network errors on initial silent session restore
@@ -434,7 +443,9 @@ export default function App() {
 
   function handleUserUpdated(nextUser: UserProfile) {
     setUser(nextUser);
-    setAccountProfile(nextUser.accountType);
+    const approved =
+      nextUser.accountType === 'professional' && nextUser.salonStatus === 'approved';
+    setAccountProfile(approved ? 'professional' : 'consumer');
     if (authToken) {
       void fetchLiveCatalog(authToken);
     }
@@ -443,13 +454,21 @@ export default function App() {
   function handleAuthenticated(token: string, nextUser: UserProfile) {
     setAuthToken(token);
     setUser(nextUser);
-    setAccountProfile(nextUser.accountType);
+    const approved =
+      nextUser.accountType === 'professional' && nextUser.salonStatus === 'approved';
+    setAccountProfile(approved ? 'professional' : 'consumer');
     setAuthModalOpen(false);
-    showToast(
-      nextUser.accountType === 'professional'
-        ? `Cadastro Salão conectado em +55 ${nextUser.formattedPhone} · Preços exclusivos liberados.`
-        : `Acesso confirmado em +55 ${nextUser.formattedPhone}`
-    );
+    if (approved) {
+      showToast(
+        `Salão Pro aprovado em +55 ${nextUser.formattedPhone} · Preços exclusivos liberados.`
+      );
+    } else if (nextUser.salonStatus === 'pending') {
+      showToast(
+        'Solicitação de Salão enviada! A tabela exclusiva será liberada após aprovação do administrador.'
+      );
+    } else {
+      showToast(`Acesso confirmado em +55 ${nextUser.formattedPhone}`);
+    }
     void fetchLiveCatalog(token);
     void loadUserOrders(token);
   }
@@ -460,36 +479,29 @@ export default function App() {
       return;
     }
 
-    // Must be connected to view or activate Salon prices
+    // Must be logged in and approved by admin to view or activate Salon prices
     if (!user || !authToken) {
       setAuthDefaultProfile('professional');
       setAuthModalOpen(true);
-      showToast('Conecte seu cadastro via WhatsApp ou SMS para liberar os preços de Salão.');
+      showToast(
+        'Faça seu cadastro Salão Pro (sujeito à aprovação do administrador) para acessar a tabela exclusiva.'
+      );
       return;
     }
 
-    if (user.accountType !== 'professional') {
-      try {
-        const resp = await fetch('/api/auth/profile', {
-          method: 'PATCH',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${authToken}`,
-          },
-          body: JSON.stringify({ accountType: 'professional' }),
-        });
-        if (resp.ok) {
-          const data = await resp.json();
-          if (data.user) setUser(data.user);
-        }
-      } catch {
-        // Keep trying catalog fetch
-      }
+    if (!isSalonConnected) {
+      openAccountModal('profile');
+      showToast(
+        user.salonStatus === 'pending'
+          ? 'Seu cadastro de Salão está em análise pelo administrador.'
+          : 'Complete seu cadastro de Salão (com opção de CNPJ) e envie para aprovação.'
+      );
+      return;
     }
 
     setAccountProfile('professional');
     await fetchLiveCatalog(authToken);
-    showToast('Tabela Salão conectada e liberada.');
+    showToast('Tabela Salão Pro ativada.');
   }
 
   function handleSignOut() {
@@ -789,7 +801,7 @@ export default function App() {
               onClick={() => {
                 setView('store');
                 void handleSelectPricingProfile('professional');
-                if (user) {
+                if (isSalonConnected) {
                   window.setTimeout(() => {
                     document.getElementById('catalogo')?.scrollIntoView({ behavior: 'smooth' });
                   }, 40);
@@ -849,7 +861,11 @@ export default function App() {
                         </p>
                         <p className="mt-0.5 truncate text-xs text-[#71717A]">
                           +55 {user.formattedPhone} ·{' '}
-                          {user.accountType === 'professional' ? 'Salão Pro' : 'Consumidor'}
+                          {isSalonConnected
+                            ? 'Salão Pro Aprovado'
+                            : isSalonPending
+                            ? 'Salão em Análise'
+                            : 'Consumidor'}
                         </p>
                       </div>
 
@@ -1322,8 +1338,12 @@ export default function App() {
                       <Lock className="h-3 w-3 text-[var(--store-accent)]" />
                     )}
                     {isSalonConnected
-                      ? 'Tabela Salão (Conectado)'
-                      : 'Preços Salão · Conectar'}
+                      ? 'Tabela Salão (Aprovado)'
+                      : isSalonPending
+                      ? 'Salão em Análise'
+                      : user
+                      ? 'Solicitar Tabela Salão'
+                      : 'Preços Salão · Cadastrar'}
                   </button>
                 </div>
               </div>
@@ -1647,6 +1667,8 @@ export default function App() {
               onAuthenticated={handleAuthenticated}
               enableWhatsapp={storeSettings.enableWhatsapp}
               enableSms={storeSettings.enableSms}
+              requireSalonCnpj={storeSettings.requireSalonCnpj}
+              salonMinOrderQuantity={storeSettings.salonMinOrderQuantity}
             />
           </div>
         </div>
@@ -1686,6 +1708,7 @@ export default function App() {
         initialTab={accountModalTab}
         authToken={authToken}
         user={user}
+        settings={storeSettings}
         orders={orders}
         ordersLoading={ordersLoading}
         onClose={() => setAccountModalOpen(false)}

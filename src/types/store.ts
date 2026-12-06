@@ -10,6 +10,8 @@ export interface SavedAddress {
   state: string;
 }
 
+export type SalonApprovalStatus = 'none' | 'pending' | 'approved' | 'rejected';
+
 export interface UserProfile {
   phone: string;
   formattedPhone: string;
@@ -18,6 +20,10 @@ export interface UserProfile {
   email: string;
   document: string;
   accountType: AccountProfileType;
+  salonStatus?: SalonApprovalStatus;
+  salonRequestedAt?: string;
+  salonApprovedAt?: string;
+  salonReviewNote?: string;
   savedAddress?: SavedAddress;
 }
 
@@ -126,6 +132,8 @@ export interface StoreSettings {
   professionalDiscountRate: number;
   consumerMarkupPercent: number;
   salonMarkupPercent: number;
+  salonMinOrderQuantity: number;
+  requireSalonCnpj: boolean;
   pixDiscountRate: number;
   freeShippingThresholdCents: number;
   pacPriceCents: number;

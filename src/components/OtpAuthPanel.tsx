@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ClipboardEvent, type FormEvent, type KeyboardEvent } from 'react';
 import { ArrowRight, Check, MessageCircle, RefreshCw, ShieldCheck, Smartphone } from 'lucide-react';
 import type { AccountProfileType } from '../data/catalog';
-import { maskBrPhone, type UserProfile } from '../types/store';
+import { maskBrPhone, maskCpfCnpj, type UserProfile } from '../types/store';
 
 interface OtpAuthPanelProps {
   defaultProfile: AccountProfileType;
@@ -9,6 +9,8 @@ interface OtpAuthPanelProps {
   compact?: boolean;
   enableWhatsapp?: boolean;
   enableSms?: boolean;
+  requireSalonCnpj?: boolean;
+  salonMinOrderQuantity?: number;
 }
 
 interface ChallengeState {
@@ -25,12 +27,16 @@ export function OtpAuthPanel({
   compact = false,
   enableWhatsapp = true,
   enableSms = true,
+  requireSalonCnpj = false,
+  salonMinOrderQuantity = 6,
 }: OtpAuthPanelProps) {
   const [phone, setPhone] = useState('');
   const [channel, setChannel] = useState<'whatsapp' | 'sms'>(
     enableWhatsapp ? 'whatsapp' : 'sms'
   );
   const [accountType, setAccountType] = useState<AccountProfileType>(defaultProfile);
+  const [salonName, setSalonName] = useState('');
+  const [salonDocument, setSalonDocument] = useState('');
   const [challenge, setChallenge] = useState<ChallengeState | null>(null);
   const [digits, setDigits] = useState<string[]>(['', '', '', '', '', '']);
   const [loading, setLoading] = useState(false);
@@ -61,6 +67,18 @@ export function OtpAuthPanel({
     if (rawDigits.length < 10) {
       setError('Digite seu celular com DDD, ex: (11) 99999-9999.');
       return;
+    }
+
+    if (accountType === 'professional') {
+      const docDigits = salonDocument.replace(/\D/g, '');
+      if (requireSalonCnpj && docDigits.length !== 14) {
+        setError('Informe um CNPJ válido com 14 dígitos para solicitar cadastro Salão Pro.');
+        return;
+      }
+      if (docDigits.length > 0 && docDigits.length !== 11 && docDigits.length !== 14) {
+        setError('Informe um CNPJ (14 dígitos) ou CPF (11 dígitos) válido, ou deixe em branco.');
+        return;
+      }
     }
 
     setError(null);
@@ -110,6 +128,11 @@ export function OtpAuthPanel({
           challengeId: challenge.challengeId,
           code: codeString,
           accountType,
+          salonName: accountType === 'professional' ? salonName.trim() : undefined,
+          document:
+            accountType === 'professional'
+              ? salonDocument.replace(/\D/g, '')
+              : undefined,
         }),
       });
       const data = await resp.json();
@@ -293,10 +316,60 @@ export function OtpAuthPanel({
             >
               <span className="block text-xs font-semibold">Salão Profissional</span>
               <span className="mt-0.5 block text-[11px] text-[#8C6D32]">
-                Tabela Exclusiva · CNPJ / Salão
+                Sujeito à aprovação · CNPJ
               </span>
             </button>
           </div>
+
+          {accountType === 'professional' && (
+            <div className="mt-3 space-y-3 rounded-lg border border-[#E5D7BC] bg-[#FBF8F1] p-3.5">
+              <p className="text-[11px] leading-relaxed text-[#7A5C24]">
+                <strong>Aprovação necessária:</strong> novos cadastros de salão passam pela
+                validação do administrador antes de liberar a tabela Salão Pro.
+                {salonMinOrderQuantity > 1
+                  ? ` Pedido mínimo para salão: ${salonMinOrderQuantity} unidades.`
+                  : ''}
+              </p>
+              <div>
+                <label
+                  htmlFor="otp-salon-name"
+                  className="block text-[11px] font-medium text-[#3F3F46]"
+                >
+                  Nome do salão ou razão social
+                </label>
+                <input
+                  id="otp-salon-name"
+                  type="text"
+                  value={salonName}
+                  onChange={(e) => setSalonName(e.target.value)}
+                  placeholder="Ex: Studio Hair & Beleza"
+                  className="mt-1 h-9 w-full rounded-md border border-[#D9D5CD] bg-white px-3 text-xs text-[#111113] focus:border-[#111113] focus:outline-none"
+                />
+              </div>
+              <div>
+                <label
+                  htmlFor="otp-salon-cnpj"
+                  className="block text-[11px] font-medium text-[#3F3F46]"
+                >
+                  {requireSalonCnpj
+                    ? 'CNPJ do salão (obrigatório)'
+                    : 'CNPJ do salão (opcional)'}
+                </label>
+                <input
+                  id="otp-salon-cnpj"
+                  type="text"
+                  inputMode="numeric"
+                  value={salonDocument}
+                  onChange={(e) => {
+                    setSalonDocument(maskCpfCnpj(e.target.value));
+                    if (error) setError(null);
+                  }}
+                  placeholder="00.000.000/0001-00"
+                  className="mt-1 h-9 w-full rounded-md border border-[#D9D5CD] bg-white px-3 font-mono text-xs text-[#111113] tabular-nums focus:border-[#111113] focus:outline-none"
+                />
+              </div>
+            </div>
+          )}
         </div>
 
         {error && (
