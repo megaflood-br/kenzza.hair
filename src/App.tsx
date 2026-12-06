@@ -38,6 +38,7 @@ import {
 } from './components/CustomerAccountModal';
 import { ExpressCheckout } from './components/ExpressCheckout';
 import { OtpAuthPanel } from './components/OtpAuthPanel';
+import { PriceTablePage } from './components/PriceTablePage';
 import { ProductDetailModal } from './components/ProductDetailModal';
 import { ProductMedia } from './components/ProductMedia';
 import {
@@ -89,9 +90,28 @@ const DEFAULT_HERO_BANNERS: HeroBannerItem[] = [
   },
 ];
 
+type AppView = 'store' | 'checkout' | 'admin' | 'price_table_rep' | 'price_table_salon';
+
+function resolveViewFromPathname(pathname: string): AppView {
+  const normalized = pathname.toLowerCase();
+  if (
+    normalized === '/tabela-representante' ||
+    normalized.startsWith('/tabela-representante/')
+  ) {
+    return 'price_table_rep';
+  }
+  if (normalized === '/tabela-salao' || normalized.startsWith('/tabela-salao/')) {
+    return 'price_table_salon';
+  }
+  if (normalized.startsWith('/admin')) {
+    return 'admin';
+  }
+  return 'store';
+}
+
 export default function App() {
-  const [view, setView] = useState<'store' | 'checkout' | 'admin'>(() =>
-    window.location.pathname.startsWith('/admin') ? 'admin' : 'store'
+  const [view, setView] = useState<AppView>(() =>
+    resolveViewFromPathname(window.location.pathname)
   );
   const [catalogProducts, setCatalogProducts] = useState<Product[]>(PRODUCTS);
   const [storeSettings, setStoreSettings] = useState<StoreSettings>({
@@ -366,15 +386,22 @@ export default function App() {
 
   useEffect(() => {
     function handlePopState() {
-      setView(window.location.pathname.startsWith('/admin') ? 'admin' : 'store');
+      setView(resolveViewFromPathname(window.location.pathname));
     }
     window.addEventListener('popstate', handlePopState);
     return () => window.removeEventListener('popstate', handlePopState);
   }, []);
 
-  function navigateView(nextView: 'store' | 'checkout' | 'admin') {
+  function navigateView(nextView: AppView) {
     setView(nextView);
-    const targetPath = nextView === 'admin' ? '/admin' : '/';
+    const targetPath =
+      nextView === 'admin'
+        ? '/admin'
+        : nextView === 'price_table_rep'
+          ? '/tabela-representante'
+          : nextView === 'price_table_salon'
+            ? '/tabela-salao'
+            : '/';
     if (window.location.pathname !== targetPath) {
       window.history.pushState({}, '', targetPath);
     }
@@ -580,11 +607,32 @@ export default function App() {
     }, 40);
   }
 
+  if (view === 'price_table_rep') {
+    return (
+      <PriceTablePage
+        profile="representante"
+        onBackToStore={() => navigateView('store')}
+      />
+    );
+  }
+
+  if (view === 'price_table_salon') {
+    return (
+      <PriceTablePage
+        profile="salao"
+        onBackToStore={() => navigateView('store')}
+      />
+    );
+  }
+
   if (view === 'admin') {
     return (
       <AdminPanel
         onBackToStore={() => navigateView('store')}
         onCatalogMutated={() => void fetchLiveCatalog()}
+        onOpenPriceTable={(profile) =>
+          navigateView(profile === 'representante' ? 'price_table_rep' : 'price_table_salon')
+        }
       />
     );
   }

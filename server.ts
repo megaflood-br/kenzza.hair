@@ -2425,6 +2425,139 @@ async function createServer() {
     });
   });
 
+  // Dedicated shareable price-table API for Representative (/tabela-representante) and Salon (/tabela-salao)
+  app.get('/api/price-table/:profile', (req, res) => {
+    const rawProfile = String(req.params.profile || '').trim().toLowerCase();
+    if (rawProfile !== 'representante' && rawProfile !== 'salao') {
+      res.status(400).json({ error: 'Perfil de tabela inválido. Use "representante" ou "salao".' });
+      return;
+    }
+
+    const profile: 'representante' | 'salao' = rawProfile;
+    const consumerFactor = 1 + storeSettings.consumerMarkupPercent / 100;
+    const salonFactor = 1 + storeSettings.salonMarkupPercent / 100;
+
+    function formatSizePill(variantLabel: string): { sizeLabel: string; extraLabel: string } {
+      const cleaned = String(variantLabel || '').trim();
+      if (!cleaned) return { sizeLabel: 'UNIDADE', extraLabel: '' };
+      const parts = cleaned
+        .split('·')
+        .map((p) => p.trim())
+        .filter(Boolean);
+      const volumeRegex = /(\d+(?:[.,]\d+)?\s*(?:ml|l|litro|litros|g|gr|kg|un|und|unid|unidades|pç|pcs)\b)/i;
+      const firstMatch = cleaned.match(volumeRegex);
+      if (firstMatch) {
+        const rawVol = firstMatch[1].trim();
+        let normalized = rawVol.toUpperCase().replace(/\s+/g, ' ');
+        if (/^1\s*(L|LITRO|LITROS)$/i.test(rawVol)) {
+          normalized = '1000 ML';
+        }
+        const remainder = parts
+          .filter((p) => !volumeRegex.test(p))
+          .filter(
+            (p) =>
+              !/^(home\s*care|lavat[oó]rio\s*pro|profissional|uso\s*di[aá]rio|bisnaga|frasco)$/i.test(
+                p
+              )
+          )
+          .join(' · ');
+        return { sizeLabel: normalized, extraLabel: remainder };
+      }
+      const primary = parts[0] || cleaned;
+      const remainder = parts.slice(1).join(' · ');
+      return {
+        sizeLabel: primary.length <= 18 ? primary.toUpperCase() : primary.slice(0, 18).toUpperCase(),
+        extraLabel: primary.length > 18 ? cleaned : remainder,
+      };
+    }
+
+    const groupMap = new Map<
+      string,
+      {
+        line: string;
+        category: string;
+        categoryLabel: string;
+        items: Array<{
+          productId: string;
+          variantId: string;
+          name: string;
+          variantLabel: string;
+          sizeLabel: string;
+          sku: string;
+          inStock: boolean;
+          priceCents: number;
+        }>;
+      }
+    >();
+
+    for (const product of catalogProducts) {
+      const lineTitle = (product.line || product.categoryLabel || "K'ENZZA PROFESSIONAL").trim();
+      const groupKey = lineTitle.toUpperCase();
+      if (!groupMap.has(groupKey)) {
+        groupMap.set(groupKey, {
+          line: lineTitle,
+          category: product.category,
+          categoryLabel: product.categoryLabel,
+          items: [],
+        });
+      }
+      const group = groupMap.get(groupKey)!;
+
+      for (const variant of product.variants) {
+        const baseCostCents =
+          typeof variant.distributorPriceCents === 'number' && variant.distributorPriceCents >= 100
+            ? variant.distributorPriceCents
+            : typeof variant.costPriceCents === 'number' && variant.costPriceCents >= 100
+              ? variant.costPriceCents
+              : Math.max(100, Math.round(variant.priceCents / Math.max(1, consumerFactor)));
+
+        let unitPriceCents: number;
+        if (profile === 'representante') {
+          unitPriceCents = baseCostCents;
+        } else {
+          unitPriceCents =
+            typeof variant.salonPriceCents === 'number' && variant.salonPriceCents >= 100
+              ? variant.salonPriceCents
+              : Math.max(100, Math.round(baseCostCents * salonFactor));
+        }
+
+        const { sizeLabel, extraLabel } = formatSizePill(variant.label);
+        const displayName =
+          extraLabel && !product.name.toLowerCase().includes(extraLabel.toLowerCase())
+            ? `${product.name} — ${extraLabel}`
+            : product.name;
+
+        group.items.push({
+          productId: product.id,
+          variantId: variant.id,
+          name: displayName,
+          variantLabel: variant.label,
+          sizeLabel,
+          sku: variant.sku,
+          inStock: variant.inStock,
+          priceCents: unitPriceCents,
+        });
+      }
+    }
+
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      profile,
+      title:
+        profile === 'representante'
+          ? 'TABELA REPRESENTANTE COMERCIAL'
+          : 'TABELA SALÃO PROFISSIONAL',
+      versionLabel: `V. ${new Date().getFullYear()}`,
+      brandName: storeTheme.brandName || "K'ENZZA",
+      logoUrl: storeTheme.logoUrl || '',
+      logoHeightPx: storeTheme.logoHeightPx || 32,
+      salonMinOrderQuantity: profile === 'salao' ? storeSettings.salonMinOrderQuantity : undefined,
+      updatedAt: new Date().toISOString(),
+      categories: getSortedCategories(true).map((c) => ({ id: c.id, label: c.label })),
+      groups: Array.from(groupMap.values()),
+    });
+  });
+
   // --- ADMIN AUTH & MANAGEMENT ROUTES ---
   app.get('/api/admin/status', (_req, res) => {
     if (isEnvAdminPasswordSet()) {

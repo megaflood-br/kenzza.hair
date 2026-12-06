@@ -3,7 +3,9 @@ import {
   ArrowLeft,
   Check,
   CheckCircle2,
+  Copy,
   CreditCard,
+  ExternalLink,
   FileText,
   Image as ImageIcon,
   KeyRound,
@@ -68,6 +70,7 @@ import { AdminTicketsTab } from './AdminTicketsTab';
 interface AdminPanelProps {
   onBackToStore: () => void;
   onCatalogMutated: () => void;
+  onOpenPriceTable?: (profile: 'representante' | 'salao') => void;
 }
 
 type AdminTab =
@@ -91,8 +94,15 @@ interface OverviewMetrics {
   productsCount: number;
 }
 
-export function AdminPanel({ onBackToStore, onCatalogMutated }: AdminPanelProps) {
+export function AdminPanel({
+  onBackToStore,
+  onCatalogMutated,
+  onOpenPriceTable,
+}: AdminPanelProps) {
   const [adminToken, setAdminToken] = useState<string | null>(null);
+  const [copiedTableProfile, setCopiedTableProfile] = useState<
+    'representante' | 'salao' | null
+  >(null);
   const [authStatus, setAuthStatus] = useState<{
     loaded: boolean;
     configured: boolean;
@@ -1564,6 +1574,103 @@ export function AdminPanel({ onBackToStore, onCatalogMutated }: AdminPanelProps)
                   <Plus className="h-4 w-4" />
                   Novo produto
                 </button>
+              </div>
+
+              {/* Shareable Price Tables for Clients */}
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                {(
+                  [
+                    {
+                      profile: 'representante' as const,
+                      path: '/tabela-representante',
+                      title: 'Tabela Representante Comercial',
+                      subtitle: 'Todos os produtos com preço Base / Distribuidor',
+                    },
+                    {
+                      profile: 'salao' as const,
+                      path: '/tabela-salao',
+                      title: 'Tabela Salão Profissional',
+                      subtitle: `Todos os produtos com preço Salão (+${settings.salonMarkupPercent ?? 50}%)`,
+                    },
+                  ]
+                ).map((tbl) => {
+                  const fullUrl =
+                    typeof window !== 'undefined'
+                      ? `${window.location.origin}${tbl.path}`
+                      : tbl.path;
+                  const isCopied = copiedTableProfile === tbl.profile;
+                  return (
+                    <div
+                      key={tbl.profile}
+                      className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E6E3DD] bg-white px-4 py-3.5"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <span className="h-3.5 w-[2.5px] rounded-full bg-[#C9A96E]" />
+                          <p className="text-xs font-semibold text-[#111113]">{tbl.title}</p>
+                        </div>
+                        <p className="mt-0.5 text-[11px] text-[#71717A]">{tbl.subtitle}</p>
+                        <p className="mt-1 font-mono text-[10.5px] text-[#8C6D32]">{tbl.path}</p>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            try {
+                              await navigator.clipboard.writeText(fullUrl);
+                            } catch {
+                              const input = document.createElement('input');
+                              input.value = fullUrl;
+                              document.body.appendChild(input);
+                              input.select();
+                              document.execCommand('copy');
+                              document.body.removeChild(input);
+                            }
+                            setCopiedTableProfile(tbl.profile);
+                            window.setTimeout(() => {
+                              setCopiedTableProfile((prev) =>
+                                prev === tbl.profile ? null : prev
+                              );
+                            }, 2200);
+                          }}
+                          className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#D9D5CD] bg-[#FAF9F7] px-2.5 text-[11px] font-semibold text-[#111113] transition-colors hover:bg-[#F2EFEA]"
+                        >
+                          {isCopied ? (
+                            <>
+                              <Check className="h-3.5 w-3.5 text-[#15803D]" />
+                              <span className="text-[#15803D]">Copiado</span>
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="h-3.5 w-3.5" />
+                              <span>Copiar link</span>
+                            </>
+                          )}
+                        </button>
+                        {onOpenPriceTable ? (
+                          <button
+                            type="button"
+                            onClick={() => onOpenPriceTable(tbl.profile)}
+                            className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[#111113] px-3 text-[11px] font-semibold text-[#C9A96E] transition-colors hover:bg-[#27272A]"
+                          >
+                            <ExternalLink className="h-3.5 w-3.5" />
+                            <span>Abrir</span>
+                          </button>
+                        ) : (
+                          <a
+                            href={tbl.path}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[#111113] px-3 text-[11px] font-semibold text-[#C9A96E] transition-colors hover:bg-[#27272A]"
+                          >
+                            <ExternalLink className="h-3.5 w-3.5" />
+                            <span>Abrir</span>
+                          </a>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
 
               {/* Bulk Automatic Percentage Repricing Card */}
