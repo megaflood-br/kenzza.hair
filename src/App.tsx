@@ -39,13 +39,19 @@ import { ExpressCheckout } from './components/ExpressCheckout';
 import { OtpAuthPanel } from './components/OtpAuthPanel';
 import { ProductDetailModal } from './components/ProductDetailModal';
 import { ProductMedia } from './components/ProductMedia';
-import type {
-  CartItem,
-  HeroBannerItem,
-  OrderRecord,
-  StoreBannersConfig,
-  StoreSettings,
-  UserProfile,
+import {
+  DEFAULT_STORE_CATEGORIES,
+  DEFAULT_STORE_THEME,
+  FONT_PAIRING_META,
+  getContrastTextColor,
+  type CartItem,
+  type HeroBannerItem,
+  type OrderRecord,
+  type StoreBannersConfig,
+  type StoreCategoryRecord,
+  type StoreSettings,
+  type StoreThemeConfig,
+  type UserProfile,
 } from './types/store';
 
 const HERO_IMAGE = '/src/assets/images/hero_kenzza_salon_1796348734133.jpg';
@@ -64,15 +70,6 @@ const DEFAULT_HERO_BANNER: HeroBannerItem = {
   ctaAction: 'catalog',
   imageUrl: HERO_IMAGE,
 };
-
-const CATEGORIES: Array<{ id: 'all' | ProductCategory; label: string }> = [
-  { id: 'all', label: 'Todos' },
-  { id: 'home_care', label: 'Home Care' },
-  { id: 'tratamentos', label: 'Tratamentos' },
-  { id: 'coloracao', label: 'Coloração KColor' },
-  { id: 'ecotherapy', label: 'Ecotherapy' },
-  { id: 'finalizadores', label: 'Finalizadores' },
-];
 
 export default function App() {
   const [view, setView] = useState<'store' | 'checkout' | 'admin'>(() =>
@@ -98,6 +95,11 @@ export default function App() {
     announcement: { enabled: true, text: '' },
     heroBanners: [DEFAULT_HERO_BANNER],
   });
+  const [storeCategories, setStoreCategories] = useState<StoreCategoryRecord[]>(
+    DEFAULT_STORE_CATEGORIES
+  );
+  const [storeTheme, setStoreTheme] = useState<StoreThemeConfig>(DEFAULT_STORE_THEME);
+  const [logoBroken, setLogoBroken] = useState(false);
   const [activeSlideIndex, setActiveSlideIndex] = useState(0);
   const [showAnnouncement, setShowAnnouncement] = useState(true);
   const [activeCategory, setActiveCategory] = useState<'all' | ProductCategory>('all');
@@ -164,6 +166,13 @@ export default function App() {
       if (resp.ok) {
         const data = await resp.json();
         if (Array.isArray(data.products)) setCatalogProducts(data.products);
+        if (Array.isArray(data.categories) && data.categories.length > 0) {
+          setStoreCategories(data.categories);
+        }
+        if (data.theme && typeof data.theme === 'object') {
+          setStoreTheme((prev) => ({ ...prev, ...data.theme }));
+          setLogoBroken(false);
+        }
         if (data.settings) setStoreSettings(data.settings);
         if (data.banners && typeof data.banners === 'object') {
           setStoreBanners({
@@ -183,6 +192,48 @@ export default function App() {
       // Keep initial fallback catalog
     }
   }, [authToken]);
+
+  // Apply dynamic store theme CSS variables cleanly on document root
+  useEffect(() => {
+    const root = document.documentElement;
+    const isHex = (v: string) => /^#[0-9A-Fa-f]{6}$/.test(v);
+    const primary = isHex(storeTheme.primaryColor) ? storeTheme.primaryColor : '#111113';
+    const accent = isHex(storeTheme.accentColor) ? storeTheme.accentColor : '#C9A96E';
+    const bg = isHex(storeTheme.backgroundColor) ? storeTheme.backgroundColor : '#FAF9F7';
+    const surface = isHex(storeTheme.surfaceColor) ? storeTheme.surfaceColor : '#FFFFFF';
+    const text = isHex(storeTheme.textColor) ? storeTheme.textColor : '#111113';
+    const headerBg = isHex(storeTheme.headerBgColor) ? storeTheme.headerBgColor : '#FAF9F7';
+    const annBg = isHex(storeTheme.announcementBgColor)
+      ? storeTheme.announcementBgColor
+      : '#111113';
+    const fontMeta =
+      FONT_PAIRING_META[storeTheme.fontPairing] || FONT_PAIRING_META.editorial_luxury;
+    const cardRadius =
+      storeTheme.borderRadius === 'sharp'
+        ? '4px'
+        : storeTheme.borderRadius === 'rounded'
+        ? '18px'
+        : '12px';
+    const btnRadius =
+      storeTheme.buttonStyle === 'pill'
+        ? '9999px'
+        : storeTheme.borderRadius === 'sharp'
+        ? '4px'
+        : '8px';
+
+    root.style.setProperty('--store-bg', bg);
+    root.style.setProperty('--store-surface', surface);
+    root.style.setProperty('--store-primary', primary);
+    root.style.setProperty('--store-primary-contrast', getContrastTextColor(primary));
+    root.style.setProperty('--store-accent', accent);
+    root.style.setProperty('--store-text', text);
+    root.style.setProperty('--store-header-bg', headerBg);
+    root.style.setProperty('--store-announcement-bg', annBg);
+    root.style.setProperty('--store-radius', cardRadius);
+    root.style.setProperty('--store-btn-radius', btnRadius);
+    root.style.setProperty('--store-font-display', fontMeta.displayCss);
+    root.style.setProperty('--store-font-sans', fontMeta.sansCss);
+  }, [storeTheme]);
 
   useEffect(() => {
     void fetchLiveCatalog();
@@ -501,11 +552,32 @@ export default function App() {
   const currentBanner =
     activeHeroBanners[activeSlideIndex % activeHeroBanners.length] || DEFAULT_HERO_BANNER;
 
+  const visibleCategories = storeCategories.filter((c) => c.active);
+  const headerCategories = visibleCategories.filter((c) => c.showInHeader).slice(0, 4);
+  const filterCategories: Array<{ id: 'all' | ProductCategory; label: string }> = [
+    { id: 'all', label: 'Todos' },
+    ...visibleCategories.map((c) => ({ id: c.id, label: c.label })),
+  ];
+  const announcementTextColor = getContrastTextColor(storeTheme.announcementBgColor);
+  const headerTextColor = getContrastTextColor(storeTheme.headerBgColor);
+  const brandLabel = storeTheme.brandName?.trim() || "K'enzza";
+  const hasVisibleLogo = Boolean(storeTheme.logoUrl && !logoBroken);
+
+  const productCardStyleClass =
+    storeTheme.cardStyle === 'elevated'
+      ? 'border border-black/5 shadow-md hover:shadow-lg'
+      : storeTheme.cardStyle === 'minimal'
+      ? 'border border-transparent hover:border-black/10'
+      : 'border border-[#E6E3DD] hover:shadow-md';
+
   return (
-    <div className="min-h-screen bg-[#FAF9F7] text-[#111113]">
+    <div className="min-h-screen bg-[var(--store-bg)] text-[var(--store-text)]">
       {/* Slim Dismissible Announcement Bar (<= 36px, editable in /admin -> Banners) */}
       {showAnnouncement && storeBanners.announcement.enabled && (
-        <div className="bg-[#111113] text-[#FAF9F7]">
+        <div
+          className="bg-[var(--store-announcement-bg)]"
+          style={{ color: announcementTextColor }}
+        >
           <div className="mx-auto flex h-9 max-w-[1440px] items-center justify-between px-4 text-xs sm:px-8">
             <span className="w-6 shrink-0" aria-hidden="true" />
             <p className="truncate text-center font-medium tracking-wide tabular-nums">
@@ -521,7 +593,7 @@ export default function App() {
               type="button"
               onClick={() => setShowAnnouncement(false)}
               aria-label="Dispensar aviso"
-              className="flex h-6 w-6 shrink-0 items-center justify-center text-[#A1A1AA] transition-colors hover:text-white"
+              className="flex h-6 w-6 shrink-0 items-center justify-center opacity-70 transition-opacity hover:opacity-100"
             >
               <X className="h-3.5 w-3.5" />
             </button>
@@ -530,39 +602,52 @@ export default function App() {
       )}
 
       {/* Strict 3-Zone Top Bar Contract */}
-      <header className="sticky top-0 z-40 border-b border-[#E6E3DD] bg-[#FAF9F7]/95 backdrop-blur-sm">
+      <header
+        className="sticky top-0 z-40 border-b border-black/10 bg-[var(--store-header-bg)]/95 backdrop-blur-sm"
+        style={{ color: headerTextColor }}
+      >
         <div className="mx-auto flex h-16 max-w-[1440px] items-center justify-between gap-8 px-4 sm:px-8">
-          {/* Zone 1: Single text element Brand Wordmark */}
+          {/* Zone 1: Brand Logo or Single-Line Wordmark */}
           <button
             type="button"
             onClick={() => {
               setView('store');
               window.scrollTo({ top: 0, behavior: 'smooth' });
             }}
-            className="font-display text-2xl font-bold tracking-tight text-[#111113] whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-2.5 whitespace-nowrap shrink-0"
           >
-            K'enzza
+            {hasVisibleLogo && (
+              <img
+                src={storeTheme.logoUrl}
+                alt={brandLabel}
+                referrerPolicy="no-referrer"
+                onError={() => setLogoBroken(true)}
+                style={{ height: `${storeTheme.logoHeightPx}px` }}
+                className="w-auto max-w-[180px] object-contain"
+              />
+            )}
+            {(!hasVisibleLogo || storeTheme.showBrandTextWithLogo) && (
+              <span className="font-display text-2xl font-bold tracking-tight">
+                {brandLabel}
+              </span>
+            )}
           </button>
 
-          {/* Zone 2: Concise Storefront Category Navigation */}
+          {/* Zone 2: Dynamic Storefront Category Navigation */}
           <nav
             aria-label="Navegação principal"
-            className="hidden items-center gap-7 text-sm font-medium text-[#52525B] md:flex"
+            className="hidden items-center gap-7 text-sm font-medium opacity-80 md:flex"
           >
-            <button
-              type="button"
-              onClick={() => navigateToCategory('tratamentos')}
-              className="transition-colors hover:text-[#111113] whitespace-nowrap shrink-0"
-            >
-              Tratamentos
-            </button>
-            <button
-              type="button"
-              onClick={() => navigateToCategory('coloracao')}
-              className="transition-colors hover:text-[#111113] whitespace-nowrap shrink-0"
-            >
-              Coloração
-            </button>
+            {headerCategories.map((cat) => (
+              <button
+                key={cat.id}
+                type="button"
+                onClick={() => navigateToCategory(cat.id)}
+                className="transition-opacity hover:opacity-100 whitespace-nowrap shrink-0"
+              >
+                {cat.label}
+              </button>
+            ))}
             <button
               type="button"
               onClick={() => {
@@ -574,7 +659,7 @@ export default function App() {
                   }, 40);
                 }
               }}
-              className="transition-colors hover:text-[#111113] whitespace-nowrap shrink-0"
+              className="transition-opacity hover:opacity-100 whitespace-nowrap shrink-0"
             >
               Salão Pro
             </button>
@@ -769,9 +854,9 @@ export default function App() {
             <button
               type="button"
               onClick={() => setCartOpen(true)}
-              className="inline-flex h-10 items-center gap-2 rounded-lg bg-[#111113] px-4 text-xs font-semibold text-white transition-colors hover:bg-[#27272A] whitespace-nowrap shrink-0"
+              className="inline-flex h-10 items-center gap-2 rounded-[var(--store-btn-radius)] bg-[var(--store-primary)] px-4 text-xs font-semibold text-[var(--store-primary-contrast)] transition-opacity hover:opacity-90 whitespace-nowrap shrink-0"
             >
-              <ShoppingBag className="h-4 w-4 text-[#C9A96E]" />
+              <ShoppingBag className="h-4 w-4 text-[var(--store-accent)]" />
               <span className="tabular-nums">Sacola ({totalCartItems})</span>
             </button>
           </div>
@@ -1012,11 +1097,11 @@ export default function App() {
           <section id="catalogo" className="mx-auto max-w-[1440px] px-4 py-16 sm:px-8 lg:py-20">
             <div className="flex flex-col justify-between gap-6 border-b border-[#E6E3DD] pb-8 lg:flex-row lg:items-end">
               <div>
-                <p className="text-xs font-medium text-[#8C6D32]">
-                  Catálogo Oficial K'enzza
+                <p className="text-xs font-medium text-[var(--store-accent)]">
+                  Catálogo Oficial {brandLabel}
                 </p>
-                <h2 className="mt-1.5 font-display text-3xl font-semibold tracking-tight text-[#111113] sm:text-4xl">
-                  Linhas Profissionais & Home Care
+                <h2 className="mt-1.5 font-display text-3xl font-semibold tracking-tight text-[var(--store-text)] sm:text-4xl">
+                  Linhas Profissionais &amp; Home Care
                 </h2>
               </div>
 
@@ -1031,8 +1116,8 @@ export default function App() {
                     onClick={() => void handleSelectPricingProfile('consumer')}
                     className={`rounded-md px-3.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
                       effectiveProfile === 'consumer'
-                        ? 'bg-white text-[#111113] shadow-sm'
-                        : 'text-[#52525B] hover:text-[#111113]'
+                        ? 'bg-[var(--store-surface)] text-[var(--store-text)] shadow-sm'
+                        : 'text-[#52525B] hover:text-[var(--store-text)]'
                     }`}
                   >
                     Consumidor Final
@@ -1042,11 +1127,13 @@ export default function App() {
                     onClick={() => void handleSelectPricingProfile('professional')}
                     className={`inline-flex items-center gap-1.5 rounded-md px-3.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
                       effectiveProfile === 'professional'
-                        ? 'bg-[#111113] text-white shadow-sm'
-                        : 'text-[#52525B] hover:text-[#111113]'
+                        ? 'bg-[var(--store-primary)] text-[var(--store-primary-contrast)] shadow-sm'
+                        : 'text-[#52525B] hover:text-[var(--store-text)]'
                     }`}
                   >
-                    {!isSalonConnected && <Lock className="h-3 w-3 text-[#8C6D32]" />}
+                    {!isSalonConnected && (
+                      <Lock className="h-3 w-3 text-[var(--store-accent)]" />
+                    )}
                     {isSalonConnected
                       ? 'Tabela Salão (Conectado)'
                       : 'Preços Salão · Conectar'}
@@ -1058,15 +1145,15 @@ export default function App() {
             {/* Interactive Filter Tabs + Search */}
             <div className="mt-6 flex flex-col justify-between gap-4 md:flex-row md:items-center">
               <div className="flex flex-wrap items-center gap-1.5 rounded-lg bg-[#F2F0EC] p-1">
-                {CATEGORIES.map((cat) => (
+                {filterCategories.map((cat) => (
                   <button
                     key={cat.id}
                     type="button"
                     onClick={() => setActiveCategory(cat.id)}
                     className={`rounded-md px-3.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
                       activeCategory === cat.id
-                        ? 'bg-white text-[#111113] shadow-sm'
-                        : 'text-[#52525B] hover:text-[#111113]'
+                        ? 'bg-[var(--store-surface)] text-[var(--store-text)] shadow-sm'
+                        : 'text-[#52525B] hover:text-[var(--store-text)]'
                     }`}
                   >
                     {cat.label}
@@ -1126,7 +1213,7 @@ export default function App() {
                   return (
                     <article
                       key={product.id}
-                      className="group flex flex-col overflow-hidden rounded-xl border border-[#E6E3DD] bg-white transition-transform duration-200 hover:-translate-y-0.5 hover:shadow-md"
+                      className={`group flex flex-col overflow-hidden rounded-[var(--store-radius)] bg-[var(--store-surface)] transition-transform duration-200 hover:-translate-y-0.5 ${productCardStyleClass}`}
                     >
                       <button
                         type="button"
@@ -1151,7 +1238,7 @@ export default function App() {
                               {product.technicalSheet?.url ? ' · Ficha PDF' : ''}
                             </span>
                             {product.tag && (
-                              <span className="font-semibold text-[#8C6D32]">
+                              <span className="font-semibold text-[var(--store-accent)]">
                                 {product.tag}
                               </span>
                             )}
@@ -1162,7 +1249,7 @@ export default function App() {
                             onClick={() => setSelectedProduct(product)}
                             className="mt-2 block text-left"
                           >
-                            <h3 className="text-base font-semibold text-[#111113] transition-colors group-hover:text-[#8C6D32]">
+                            <h3 className="text-base font-semibold text-[var(--store-text)] transition-colors group-hover:text-[var(--store-accent)]">
                               {product.name}
                             </h3>
                           </button>
@@ -1174,7 +1261,7 @@ export default function App() {
                         <div className="mt-5 border-t border-[#F2F0EC] pt-4">
                           <div className="flex items-baseline justify-between gap-2">
                             <div className="flex items-baseline gap-2">
-                              <span className="text-lg font-bold text-[#111113] tabular-nums">
+                              <span className="text-lg font-bold text-[var(--store-text)] tabular-nums">
                                 {formatBRL(unitPriceCents)}
                               </span>
                               {effectiveProfile === 'professional' ? (
@@ -1205,7 +1292,7 @@ export default function App() {
                               onClick={() =>
                                 addToCart(product.id, defaultVariant.id, 1)
                               }
-                              className="h-10 rounded-lg border border-[#D9D5CD] bg-white px-3 text-xs font-semibold text-[#111113] transition-colors hover:border-[#111113] whitespace-nowrap"
+                              className="h-10 rounded-[var(--store-btn-radius)] border border-[#D9D5CD] bg-[var(--store-surface)] px-3 text-xs font-semibold text-[var(--store-text)] transition-colors hover:border-[var(--store-primary)] whitespace-nowrap"
                             >
                               + Sacola
                             </button>
@@ -1214,7 +1301,7 @@ export default function App() {
                               onClick={() =>
                                 handleBuyNow(product.id, defaultVariant.id, 1)
                               }
-                              className="h-10 rounded-lg bg-[#111113] px-3 text-xs font-semibold text-white transition-colors hover:bg-[#27272A] whitespace-nowrap"
+                              className="h-10 rounded-[var(--store-btn-radius)] bg-[var(--store-primary)] px-3 text-xs font-semibold text-[var(--store-primary-contrast)] transition-opacity hover:opacity-90 whitespace-nowrap"
                             >
                               Comprar agora
                             </button>
@@ -1285,14 +1372,28 @@ export default function App() {
       )}
 
       {/* Section 4: Quiet Editorial Footer */}
-      <footer className="border-t border-[#E6E3DD] bg-[#FAF9F7]">
+      <footer className="border-t border-[#E6E3DD] bg-[var(--store-bg)]">
         <div className="mx-auto flex max-w-[1440px] flex-col justify-between gap-6 px-4 py-10 text-xs text-[#71717A] sm:flex-row sm:items-center sm:px-8">
           <div>
-            <span className="font-display text-xl font-bold text-[#111113]">
-              K'enzza
-            </span>
+            <div className="flex items-center gap-2">
+              {hasVisibleLogo && (
+                <img
+                  src={storeTheme.logoUrl}
+                  alt={brandLabel}
+                  referrerPolicy="no-referrer"
+                  onError={() => setLogoBroken(true)}
+                  style={{ height: `${Math.min(32, storeTheme.logoHeightPx)}px` }}
+                  className="w-auto max-w-[150px] object-contain"
+                />
+              )}
+              {(!hasVisibleLogo || storeTheme.showBrandTextWithLogo) && (
+                <span className="font-display text-xl font-bold text-[var(--store-text)]">
+                  {brandLabel}
+                </span>
+              )}
+            </div>
             <p className="mt-1">
-              © 2026 K'enzza Hair Professional · kenzza.com.br · Todos os direitos reservados.
+              © 2026 {brandLabel} Hair Professional · kenzza.com.br · Todos os direitos reservados.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-x-6 gap-y-2">

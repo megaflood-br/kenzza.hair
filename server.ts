@@ -17,6 +17,16 @@ import {
   type ProductTechnicalSheet,
   type ProductVariant,
 } from './src/data/catalog.ts';
+import {
+  DEFAULT_STORE_CATEGORIES,
+  DEFAULT_STORE_THEME,
+  type StoreCategoryRecord,
+  type StoreThemeConfig,
+  type ThemeBorderRadius,
+  type ThemeButtonStyle,
+  type ThemeCardStyle,
+  type ThemeFontPairing,
+} from './src/types/store.ts';
 
 dotenv.config();
 
@@ -357,6 +367,101 @@ const storeBanners: StoreBannersState = {
   ],
 };
 
+const storeCategories: StoreCategoryRecord[] = structuredClone(DEFAULT_STORE_CATEGORIES);
+const storeTheme: StoreThemeConfig = structuredClone(DEFAULT_STORE_THEME);
+
+const BLOCKED_CATEGORY_IDS = new Set(['__proto__', 'constructor', 'prototype', 'all', 'reorder']);
+const ALLOWED_FONT_PAIRINGS = new Set<ThemeFontPairing>([
+  'editorial_luxury',
+  'classic_boutique',
+  'high_fashion',
+  'modern_studio',
+]);
+const ALLOWED_BORDER_RADII = new Set<ThemeBorderRadius>(['sharp', 'balanced', 'rounded']);
+const ALLOWED_CARD_STYLES = new Set<ThemeCardStyle>(['bordered', 'elevated', 'minimal']);
+const ALLOWED_BUTTON_STYLES = new Set<ThemeButtonStyle>(['classic', 'pill']);
+
+function isValidHexColor(val: unknown): val is string {
+  return typeof val === 'string' && /^#[0-9A-Fa-f]{6}$/.test(val.trim());
+}
+
+function normalizeCategorySlug(raw: string): string {
+  const base = raw
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 40);
+  if (!base || base.length < 2 || BLOCKED_CATEGORY_IDS.has(base)) return '';
+  return base;
+}
+
+function findCategoryById(id: string): StoreCategoryRecord | undefined {
+  return storeCategories.find((c) => c.id === id);
+}
+
+function getSortedCategories(onlyActive = false): StoreCategoryRecord[] {
+  return [...storeCategories]
+    .filter((c) => (onlyActive ? c.active : true))
+    .sort((a, b) => a.order - b.order);
+}
+
+function applySanitizedTheme(raw: unknown): void {
+  if (!raw || typeof raw !== 'object') return;
+  const t = raw as Record<string, unknown>;
+  if (typeof t.brandName === 'string' && t.brandName.trim()) {
+    storeTheme.brandName = t.brandName.trim().slice(0, 60);
+  }
+  if (typeof t.logoUrl === 'string') {
+    const trimmedLogo = t.logoUrl.trim();
+    if (trimmedLogo === '') {
+      storeTheme.logoUrl = '';
+    } else if (isAllowedProductImageUrl(trimmedLogo)) {
+      storeTheme.logoUrl = trimmedLogo;
+    }
+  }
+  if (typeof t.logoHeightPx === 'number' && Number.isFinite(t.logoHeightPx)) {
+    storeTheme.logoHeightPx = Math.max(20, Math.min(64, Math.round(t.logoHeightPx)));
+  }
+  if (typeof t.showBrandTextWithLogo === 'boolean') {
+    storeTheme.showBrandTextWithLogo = t.showBrandTextWithLogo;
+  }
+  if (isValidHexColor(t.primaryColor)) storeTheme.primaryColor = t.primaryColor.trim().toUpperCase();
+  if (isValidHexColor(t.accentColor)) storeTheme.accentColor = t.accentColor.trim().toUpperCase();
+  if (isValidHexColor(t.backgroundColor)) storeTheme.backgroundColor = t.backgroundColor.trim().toUpperCase();
+  if (isValidHexColor(t.surfaceColor)) storeTheme.surfaceColor = t.surfaceColor.trim().toUpperCase();
+  if (isValidHexColor(t.textColor)) storeTheme.textColor = t.textColor.trim().toUpperCase();
+  if (isValidHexColor(t.headerBgColor)) storeTheme.headerBgColor = t.headerBgColor.trim().toUpperCase();
+  if (isValidHexColor(t.announcementBgColor)) {
+    storeTheme.announcementBgColor = t.announcementBgColor.trim().toUpperCase();
+  }
+  if (
+    typeof t.fontPairing === 'string' &&
+    ALLOWED_FONT_PAIRINGS.has(t.fontPairing as ThemeFontPairing)
+  ) {
+    storeTheme.fontPairing = t.fontPairing as ThemeFontPairing;
+  }
+  if (
+    typeof t.borderRadius === 'string' &&
+    ALLOWED_BORDER_RADII.has(t.borderRadius as ThemeBorderRadius)
+  ) {
+    storeTheme.borderRadius = t.borderRadius as ThemeBorderRadius;
+  }
+  if (
+    typeof t.cardStyle === 'string' &&
+    ALLOWED_CARD_STYLES.has(t.cardStyle as ThemeCardStyle)
+  ) {
+    storeTheme.cardStyle = t.cardStyle as ThemeCardStyle;
+  }
+  if (
+    typeof t.buttonStyle === 'string' &&
+    ALLOWED_BUTTON_STYLES.has(t.buttonStyle as ThemeButtonStyle)
+  ) {
+    storeTheme.buttonStyle = t.buttonStyle as ThemeButtonStyle;
+  }
+}
+
 function loadPersistedStoreConfig(): void {
   try {
     if (!STORE_CONFIG_PATH.startsWith(DATA_DIR + path.sep)) return;
@@ -476,6 +581,38 @@ function loadPersistedStoreConfig(): void {
     if (Array.isArray(parsed.products) && parsed.products.length > 0) {
       catalogProducts.splice(0, catalogProducts.length, ...parsed.products);
     }
+    if (Array.isArray((parsed as Record<string, unknown>).categories)) {
+      const rawCats = (parsed as Record<string, unknown>).categories as unknown[];
+      const seen = new Set<string>();
+      const validCats: StoreCategoryRecord[] = [];
+      for (let i = 0; i < rawCats.length; i++) {
+        const item = rawCats[i] as Partial<StoreCategoryRecord> | null;
+        if (!item || typeof item !== 'object') continue;
+        const id = normalizeCategorySlug(String(item.id || ''));
+        const label = typeof item.label === 'string' ? item.label.trim().slice(0, 50) : '';
+        if (!id || !label || seen.has(id)) continue;
+        seen.add(id);
+        validCats.push({
+          id,
+          label,
+          description:
+            typeof item.description === 'string' ? item.description.trim().slice(0, 180) : '',
+          active: item.active !== false,
+          showInHeader: Boolean(item.showInHeader),
+          order: typeof item.order === 'number' && Number.isFinite(item.order) ? item.order : i,
+        });
+      }
+      if (validCats.length > 0) {
+        validCats.sort((a, b) => a.order - b.order);
+        validCats.forEach((c, idx) => {
+          c.order = idx;
+        });
+        storeCategories.splice(0, storeCategories.length, ...validCats);
+      }
+    }
+    if ((parsed as Record<string, unknown>).theme) {
+      applySanitizedTheme((parsed as Record<string, unknown>).theme);
+    }
   } catch {
     // Fall back gracefully to default config if file is unreadable
   }
@@ -500,6 +637,8 @@ function savePersistedStoreConfig(): void {
         melhorEnvio: { ...integrationsConfig.melhorEnvio },
       },
       banners: storeBanners,
+      categories: storeCategories,
+      theme: storeTheme,
       products: catalogProducts,
     };
     fs.writeFileSync(STORE_CONFIG_PATH, JSON.stringify(payload, null, 2), 'utf8');
@@ -2199,6 +2338,8 @@ async function createServer() {
 
     res.json({
       products: filteredProducts,
+      categories: getSortedCategories(!isAdminViewer),
+      theme: storeTheme,
       settings: storeSettings,
       banners: {
         announcement: storeBanners.announcement,
@@ -2348,6 +2489,8 @@ async function createServer() {
       },
       settings: storeSettings,
       banners: storeBanners,
+      categories: getSortedCategories(false),
+      theme: storeTheme,
       integrationsConfig: {
         ...integrationsConfig,
         infinitePayHandle: getActiveInfinitePayHandle(),
@@ -2498,21 +2641,21 @@ async function createServer() {
     }
   );
 
-  const VALID_PRODUCT_CATEGORIES: Record<string, { id: ProductCategory; label: string }> = {
-    home_care: { id: 'home_care', label: 'Home Care' },
-    tratamentos: { id: 'tratamentos', label: 'Tratamentos' },
-    coloracao: { id: 'coloracao', label: 'Coloração KColor' },
-    ecotherapy: { id: 'ecotherapy', label: 'Ecotherapy' },
-    finalizadores: { id: 'finalizadores', label: 'Finalizadores' },
-  };
-
-  const DEFAULT_CATEGORY_IMAGES: Record<ProductCategory, string> = {
+  const DEFAULT_CATEGORY_IMAGES: Record<string, string> = {
     home_care: '/src/assets/images/product_ecotherapy_duo_1796348740110.jpg',
     tratamentos: '/src/assets/images/product_all_impact_1796348738492.jpg',
     coloracao: '/src/assets/images/product_kcolor_tube_1796348737843.jpg',
     ecotherapy: '/src/assets/images/product_ecotherapy_duo_1796348740110.jpg',
     finalizadores: '/src/assets/images/product_absolut_fluido_1796348738034.jpg',
   };
+
+  function resolveProductCategory(rawCategory: unknown): { id: ProductCategory; label: string } {
+    const candidateId = String(rawCategory || '').trim();
+    const matched = findCategoryById(candidateId);
+    if (matched) return { id: matched.id, label: matched.label };
+    const fallback = storeCategories[0] || DEFAULT_STORE_CATEGORIES[0];
+    return { id: fallback.id, label: fallback.label };
+  }
 
   function parseOptionalDimension(raw: unknown, max: number): number | undefined {
     if (raw === undefined || raw === null || raw === '') return undefined;
@@ -2524,8 +2667,7 @@ async function createServer() {
   app.post('/api/admin/catalog', requireAdmin, (req, res) => {
     const name = String(req.body?.name || '').trim().slice(0, 120);
     const line = String(req.body?.line || 'Linha Profissional').trim().slice(0, 60);
-    const rawCategory = String(req.body?.category || 'home_care');
-    const cat = VALID_PRODUCT_CATEGORIES[rawCategory] || VALID_PRODUCT_CATEGORIES.home_care;
+    const cat = resolveProductCategory(req.body?.category);
     const variantLabel = String(req.body?.variantLabel || 'Unidade').trim().slice(0, 60);
     const sku = String(req.body?.sku || `KNZ-${Date.now().toString(36).toUpperCase()}`)
       .trim()
@@ -2612,7 +2754,7 @@ async function createServer() {
 
     const image = isAllowedProductImageUrl(req.body?.image)
       ? req.body.image.trim()
-      : DEFAULT_CATEGORY_IMAGES[cat.id];
+      : DEFAULT_CATEGORY_IMAGES[cat.id] || DEFAULT_CATEGORY_IMAGES.home_care;
 
     const slugBase = name
       .toLowerCase()
@@ -2732,10 +2874,10 @@ async function createServer() {
     }
 
     const rawCategory = String(req.body?.category || product.category);
-    const cat = VALID_PRODUCT_CATEGORIES[rawCategory] || {
-      id: product.category,
-      label: product.categoryLabel,
-    };
+    const matchedCat = findCategoryById(rawCategory);
+    const cat = matchedCat
+      ? { id: matchedCat.id, label: matchedCat.label }
+      : { id: product.category, label: product.categoryLabel };
 
     const variantId =
       typeof req.body?.variantId === 'string' && req.body.variantId
@@ -3243,6 +3385,195 @@ async function createServer() {
 
     savePersistedStoreConfig();
     res.json({ banners: storeBanners });
+  });
+
+  // --- ADMIN CATEGORIES MANAGEMENT ---
+  app.get('/api/admin/categories', requireAdmin, (_req, res) => {
+    res.json({ categories: getSortedCategories(false) });
+  });
+
+  app.post('/api/admin/categories', requireAdmin, (req, res) => {
+    const label = String(req.body?.label || '').trim().slice(0, 50);
+    if (label.length < 2) {
+      res.status(400).json({ error: 'Informe um nome de categoria com pelo menos 2 caracteres.' });
+      return;
+    }
+    const desiredSlug = String(req.body?.id || label);
+    let id = normalizeCategorySlug(desiredSlug);
+    if (!id) {
+      res.status(400).json({ error: 'Identificador de categoria inválido. Use letras e números.' });
+      return;
+    }
+    if (findCategoryById(id)) {
+      res.status(409).json({ error: 'Já existe uma categoria com esse identificador.' });
+      return;
+    }
+    if (storeCategories.length >= 30) {
+      res.status(400).json({ error: 'Limite máximo de 30 categorias atingido.' });
+      return;
+    }
+    const description =
+      typeof req.body?.description === 'string' ? req.body.description.trim().slice(0, 180) : '';
+    const newCat: StoreCategoryRecord = {
+      id,
+      label,
+      description,
+      active: req.body?.active !== false,
+      showInHeader: Boolean(req.body?.showInHeader),
+      order: storeCategories.length,
+    };
+    storeCategories.push(newCat);
+    savePersistedStoreConfig();
+    res.status(201).json({ category: newCat, categories: getSortedCategories(false) });
+  });
+
+  app.put('/api/admin/categories/reorder', requireAdmin, (req, res) => {
+    const orderedIds = Array.isArray(req.body?.orderedIds)
+      ? req.body.orderedIds.map((v: unknown) => String(v))
+      : [];
+    if (orderedIds.length === 0) {
+      res.status(400).json({ error: 'Informe a ordem das categorias.' });
+      return;
+    }
+    const orderMap = new Map<string, number>();
+    orderedIds.forEach((id: string, idx: number) => {
+      if (!orderMap.has(id)) orderMap.set(id, idx);
+    });
+    storeCategories.sort((a, b) => {
+      const ia = orderMap.has(a.id) ? orderMap.get(a.id)! : 9999 + a.order;
+      const ib = orderMap.has(b.id) ? orderMap.get(b.id)! : 9999 + b.order;
+      return ia - ib;
+    });
+    storeCategories.forEach((c, idx) => {
+      c.order = idx;
+    });
+    savePersistedStoreConfig();
+    res.json({ categories: getSortedCategories(false) });
+  });
+
+  app.put('/api/admin/categories/:categoryId', requireAdmin, (req, res) => {
+    const categoryId = String(req.params.categoryId || '').trim();
+    const cat = findCategoryById(categoryId);
+    if (!cat) {
+      res.status(404).json({ error: 'Categoria não encontrada.' });
+      return;
+    }
+    if (typeof req.body?.label === 'string') {
+      const nextLabel = req.body.label.trim().slice(0, 50);
+      if (nextLabel.length < 2) {
+        res.status(400).json({ error: 'O nome da categoria deve ter pelo menos 2 caracteres.' });
+        return;
+      }
+      cat.label = nextLabel;
+      // Keep categoryLabel synchronized across all products in this category
+      for (const product of catalogProducts) {
+        if (product.category === cat.id) {
+          product.categoryLabel = nextLabel;
+        }
+      }
+    }
+    if (typeof req.body?.description === 'string') {
+      cat.description = req.body.description.trim().slice(0, 180);
+    }
+    if (typeof req.body?.active === 'boolean') {
+      const activeCount = storeCategories.filter((c) => c.active).length;
+      if (!req.body.active && cat.active && activeCount <= 1) {
+        res.status(400).json({ error: 'Mantenha pelo menos uma categoria ativa na loja.' });
+        return;
+      }
+      cat.active = req.body.active;
+    }
+    if (typeof req.body?.showInHeader === 'boolean') {
+      cat.showInHeader = req.body.showInHeader;
+    }
+    savePersistedStoreConfig();
+    res.json({ category: cat, categories: getSortedCategories(false) });
+  });
+
+  app.delete('/api/admin/categories/:categoryId', requireAdmin, (req, res) => {
+    const categoryId = String(req.params.categoryId || '').trim();
+    const idx = storeCategories.findIndex((c) => c.id === categoryId);
+    if (idx < 0) {
+      res.status(404).json({ error: 'Categoria não encontrada.' });
+      return;
+    }
+    if (storeCategories.length <= 1) {
+      res.status(400).json({ error: 'Não é possível excluir a última categoria da loja.' });
+      return;
+    }
+    const reassignId = String(req.query.reassignTo || req.body?.reassignTo || '').trim();
+    const targetCat =
+      (reassignId && reassignId !== categoryId ? findCategoryById(reassignId) : undefined) ||
+      storeCategories.find((c) => c.id !== categoryId)!;
+
+    let movedCount = 0;
+    for (const product of catalogProducts) {
+      if (product.category === categoryId) {
+        product.category = targetCat.id;
+        product.categoryLabel = targetCat.label;
+        movedCount += 1;
+      }
+    }
+    storeCategories.splice(idx, 1);
+    storeCategories.forEach((c, i) => {
+      c.order = i;
+    });
+    if (!storeCategories.some((c) => c.active) && storeCategories[0]) {
+      storeCategories[0].active = true;
+    }
+    savePersistedStoreConfig();
+    res.json({
+      deletedId: categoryId,
+      reassignedTo: targetCat.id,
+      movedCount,
+      categories: getSortedCategories(false),
+    });
+  });
+
+  // --- ADMIN APPEARANCE / THEME / LOGO MANAGEMENT ---
+  app.get('/api/admin/theme', requireAdmin, (_req, res) => {
+    res.json({ theme: storeTheme });
+  });
+
+  app.put('/api/admin/theme', requireAdmin, (req, res) => {
+    const body = req.body || {};
+    const hexFields = [
+      'primaryColor',
+      'accentColor',
+      'backgroundColor',
+      'surfaceColor',
+      'textColor',
+      'headerBgColor',
+      'announcementBgColor',
+    ] as const;
+    for (const field of hexFields) {
+      if (body[field] !== undefined && !isValidHexColor(body[field])) {
+        res.status(400).json({
+          error: `Cor inválida em "${field}". Use formato hexadecimal (#RRGGBB).`,
+        });
+        return;
+      }
+    }
+    if (
+      body.logoUrl !== undefined &&
+      typeof body.logoUrl === 'string' &&
+      body.logoUrl.trim() !== '' &&
+      !isAllowedProductImageUrl(body.logoUrl.trim())
+    ) {
+      res.status(400).json({
+        error: 'URL da logo inválida. Envie uma imagem ou informe uma URL HTTPS válida.',
+      });
+      return;
+    }
+    applySanitizedTheme(body);
+    savePersistedStoreConfig();
+    res.json({ theme: storeTheme });
+  });
+
+  app.post('/api/admin/theme/reset', requireAdmin, (_req, res) => {
+    Object.assign(storeTheme, structuredClone(DEFAULT_STORE_THEME));
+    savePersistedStoreConfig();
+    res.json({ theme: storeTheme });
   });
 
   // --- ADMIN MELHOR ENVIO STATUS & DIRECT LABEL GENERATION ---

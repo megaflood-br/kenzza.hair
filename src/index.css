@@ -5,14 +5,29 @@
   --font-sans: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, sans-serif;
 }
 
+:root {
+  --store-bg: #FAF9F7;
+  --store-surface: #FFFFFF;
+  --store-primary: #111113;
+  --store-primary-contrast: #FFFFFF;
+  --store-accent: #C9A96E;
+  --store-text: #111113;
+  --store-header-bg: #FAF9F7;
+  --store-announcement-bg: #111113;
+  --store-radius: 12px;
+  --store-btn-radius: 8px;
+  --store-font-display: "Cormorant Garamond", Georgia, serif;
+  --store-font-sans: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, sans-serif;
+}
+
 @layer base {
   html {
-    font-family: var(--font-sans);
+    font-family: var(--store-font-sans);
     scroll-behavior: smooth;
   }
 
   h1, h2, .font-display {
-    font-family: var(--font-display);
+    font-family: var(--store-font-display);
   }
 }
 

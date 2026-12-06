@@ -20,11 +20,13 @@ import type {
   ProductTechnicalSheet,
   ProductVariant,
 } from '../data/catalog';
+import { DEFAULT_STORE_CATEGORIES, type StoreCategoryRecord } from '../types/store';
 
 interface AdminProductEditorModalProps {
   adminToken: string;
   product: Product | null; // null = creating new product
   variant?: ProductVariant | null;
+  categories?: StoreCategoryRecord[];
   professionalDiscountRate: number;
   consumerMarkupPercent: number;
   salonMarkupPercent: number;
@@ -103,12 +105,15 @@ export function AdminProductEditorModal({
   adminToken,
   product,
   variant,
+  categories,
   consumerMarkupPercent,
   salonMarkupPercent,
   onClose,
   onSaved,
   onDeleted,
 }: AdminProductEditorModalProps) {
+  const availableCategories =
+    categories && categories.length > 0 ? categories : DEFAULT_STORE_CATEGORIES;
   const targetVariant = variant || product?.variants[0] || null;
   const isEditing = Boolean(product);
 
@@ -126,7 +131,9 @@ export function AdminProductEditorModal({
       : undefined);
 
   const [name, setName] = useState(product?.name || '');
-  const [category, setCategory] = useState<ProductCategory>(product?.category || 'home_care');
+  const [category, setCategory] = useState<ProductCategory>(
+    product?.category || availableCategories[0]?.id || 'home_care'
+  );
   const [line, setLine] = useState(product?.line || 'Linha Profissional');
   const [variantLabel, setVariantLabel] = useState(targetVariant?.label || '300 ml');
   const [ean, setEan] = useState(targetVariant?.ean || '');
@@ -496,11 +503,12 @@ export function AdminProductEditorModal({
                 onChange={(e) => setCategory(e.target.value as ProductCategory)}
                 className="mt-1.5 h-11 w-full rounded-xl border border-[#E6E3DD] bg-white px-4 text-sm font-medium text-[#111113] focus:border-[#111113] focus:outline-none"
               >
-                <option value="home_care">Home Care</option>
-                <option value="tratamentos">Tratamentos</option>
-                <option value="ecotherapy">Ecotherapy</option>
-                <option value="coloracao">Coloração KColor</option>
-                <option value="finalizadores">Finalizadores</option>
+                {availableCategories.map((cat) => (
+                  <option key={cat.id} value={cat.id}>
+                    {cat.label}
+                    {!cat.active ? ' (Oculta)' : ''}
+                  </option>
+                ))}
               </select>
             </div>
           </div>

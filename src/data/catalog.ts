@@ -1,9 +1,4 @@
-export type ProductCategory =
-  | 'home_care'
-  | 'tratamentos'
-  | 'coloracao'
-  | 'ecotherapy'
-  | 'finalizadores';
+export type ProductCategory = string;
 
 export type AccountProfileType = 'consumer' | 'professional';
 

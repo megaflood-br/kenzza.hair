@@ -218,6 +218,143 @@ export interface StoreBannersConfig {
   heroBanners: HeroBannerItem[];
 }
 
+export interface StoreCategoryRecord {
+  id: string;
+  label: string;
+  description?: string;
+  active: boolean;
+  showInHeader: boolean;
+  order: number;
+}
+
+export type ThemeFontPairing =
+  | 'editorial_luxury'
+  | 'classic_boutique'
+  | 'high_fashion'
+  | 'modern_studio';
+
+export type ThemeBorderRadius = 'sharp' | 'balanced' | 'rounded';
+export type ThemeCardStyle = 'bordered' | 'elevated' | 'minimal';
+export type ThemeButtonStyle = 'classic' | 'pill';
+
+export interface StoreThemeConfig {
+  brandName: string;
+  logoUrl: string;
+  logoHeightPx: number;
+  showBrandTextWithLogo: boolean;
+  primaryColor: string;
+  accentColor: string;
+  backgroundColor: string;
+  surfaceColor: string;
+  textColor: string;
+  headerBgColor: string;
+  announcementBgColor: string;
+  fontPairing: ThemeFontPairing;
+  borderRadius: ThemeBorderRadius;
+  cardStyle: ThemeCardStyle;
+  buttonStyle: ThemeButtonStyle;
+}
+
+export const DEFAULT_STORE_CATEGORIES: StoreCategoryRecord[] = [
+  {
+    id: 'home_care',
+    label: 'Home Care',
+    description: 'Manutenção diária com ativos profissionais de salão.',
+    active: true,
+    showInHeader: false,
+    order: 0,
+  },
+  {
+    id: 'tratamentos',
+    label: 'Tratamentos',
+    description: 'Reconstrução molecular, nutrição e recuperação intensa.',
+    active: true,
+    showInHeader: true,
+    order: 1,
+  },
+  {
+    id: 'coloracao',
+    label: 'Coloração KColor',
+    description: 'Coloração permanente e matizadores de alta fidelidade.',
+    active: true,
+    showInHeader: true,
+    order: 2,
+  },
+  {
+    id: 'ecotherapy',
+    label: 'Ecotherapy',
+    description: 'Fórmulas botânicas pós-química e prolongamento de liso.',
+    active: true,
+    showInHeader: false,
+    order: 3,
+  },
+  {
+    id: 'finalizadores',
+    label: 'Finalizadores',
+    description: 'Proteção térmica, brilho espelhado e controle de frizz.',
+    active: true,
+    showInHeader: false,
+    order: 4,
+  },
+];
+
+export const DEFAULT_STORE_THEME: StoreThemeConfig = {
+  brandName: "K'enzza",
+  logoUrl: '',
+  logoHeightPx: 34,
+  showBrandTextWithLogo: false,
+  primaryColor: '#111113',
+  accentColor: '#C9A96E',
+  backgroundColor: '#FAF9F7',
+  surfaceColor: '#FFFFFF',
+  textColor: '#111113',
+  headerBgColor: '#FAF9F7',
+  announcementBgColor: '#111113',
+  fontPairing: 'editorial_luxury',
+  borderRadius: 'balanced',
+  cardStyle: 'bordered',
+  buttonStyle: 'classic',
+};
+
+export const FONT_PAIRING_META: Record<
+  ThemeFontPairing,
+  { label: string; description: string; displayCss: string; sansCss: string }
+> = {
+  editorial_luxury: {
+    label: 'Editorial Luxury (Padrão)',
+    description: 'Cormorant Garamond + Plus Jakarta Sans',
+    displayCss: '"Cormorant Garamond", Georgia, serif',
+    sansCss: '"Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, sans-serif',
+  },
+  classic_boutique: {
+    label: 'Boutique Clássica',
+    description: 'Playfair Display + DM Sans',
+    displayCss: '"Playfair Display", Georgia, serif',
+    sansCss: '"DM Sans", -apple-system, BlinkMacSystemFont, sans-serif',
+  },
+  high_fashion: {
+    label: 'Alta Costura',
+    description: 'Bodoni Moda + Manrope',
+    displayCss: '"Bodoni Moda", Georgia, serif',
+    sansCss: '"Manrope", -apple-system, BlinkMacSystemFont, sans-serif',
+  },
+  modern_studio: {
+    label: 'Studio Contemporâneo',
+    description: 'Outfit + Plus Jakarta Sans',
+    displayCss: '"Outfit", -apple-system, BlinkMacSystemFont, sans-serif',
+    sansCss: '"Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, sans-serif',
+  },
+};
+
+export function getContrastTextColor(hexColor: string): string {
+  const clean = /^#[0-9A-Fa-f]{6}$/.test(hexColor) ? hexColor.slice(1) : '111113';
+  const r = parseInt(clean.slice(0, 2), 16);
+  const g = parseInt(clean.slice(2, 4), 16);
+  const b = parseInt(clean.slice(4, 6), 16);
+  const luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+  return luminance > 0.62 ? '#111113' : '#FFFFFF';
+}
+
 export interface AdminCustomerRecord extends UserProfile {
   createdAt: string;
   lastLoginAt: string;

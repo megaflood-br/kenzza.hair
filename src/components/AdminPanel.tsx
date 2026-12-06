@@ -13,6 +13,7 @@ import {
   LogOut,
   MessageCircle,
   Package,
+  Palette,
   Pencil,
   Percent,
   Plus,
@@ -25,6 +26,7 @@ import {
   ShieldCheck,
   ShoppingBag,
   Smartphone,
+  Tags,
   Truck,
   Users,
   WifiOff,
@@ -37,6 +39,8 @@ import {
   type ProductVariant,
 } from '../data/catalog';
 import {
+  DEFAULT_STORE_CATEGORIES,
+  DEFAULT_STORE_THEME,
   maskBrPhone,
   type AdminAnalyticsPayload,
   type AdminCustomerRecord,
@@ -44,11 +48,15 @@ import {
   type IntegrationStatus,
   type OrderRecord,
   type StoreBannersConfig,
+  type StoreCategoryRecord,
   type StoreSettings,
+  type StoreThemeConfig,
   type SupportTicketRecord,
 } from '../types/store';
 import { AdminAnalyticsDashboard } from './AdminAnalyticsDashboard';
+import { AdminAppearanceTab } from './AdminAppearanceTab';
 import { AdminBannersTab } from './AdminBannersTab';
+import { AdminCategoriesTab } from './AdminCategoriesTab';
 import { AdminDatasheetsTab } from './AdminDatasheetsTab';
 import { AdminMelhorEnvioSection } from './AdminMelhorEnvioSection';
 import { AdminOrderLabelModal } from './AdminOrderLabelModal';
@@ -64,8 +72,10 @@ type AdminTab =
   | 'overview'
   | 'orders'
   | 'catalog'
+  | 'categories'
   | 'datasheets'
   | 'banners'
+  | 'appearance'
   | 'customers'
   | 'tickets'
   | 'integrations';
@@ -149,6 +159,8 @@ export function AdminPanel({ onBackToStore, onCatalogMutated }: AdminPanelProps)
     announcement: { enabled: true, text: '' },
     heroBanners: [],
   });
+  const [categories, setCategories] = useState<StoreCategoryRecord[]>(DEFAULT_STORE_CATEGORIES);
+  const [theme, setTheme] = useState<StoreThemeConfig>(DEFAULT_STORE_THEME);
   const [orders, setOrders] = useState<OrderRecord[]>([]);
   const [labelModalOrder, setLabelModalOrder] = useState<OrderRecord | null>(null);
   const [customers, setCustomers] = useState<AdminCustomerRecord[]>([]);
@@ -287,6 +299,12 @@ export function AdminPanel({ onBackToStore, onCatalogMutated }: AdminPanelProps)
           }
           if (ov.banners) {
             setBanners(ov.banners);
+          }
+          if (Array.isArray(ov.categories) && ov.categories.length > 0) {
+            setCategories(ov.categories);
+          }
+          if (ov.theme && typeof ov.theme === 'object') {
+            setTheme((prev) => ({ ...prev, ...ov.theme }));
           }
           setProDiscountInput(String(Math.round(ov.settings.professionalDiscountRate * 100)));
           setPixDiscountInput(String(Math.round(ov.settings.pixDiscountRate * 100)));
@@ -939,8 +957,10 @@ export function AdminPanel({ onBackToStore, onCatalogMutated }: AdminPanelProps)
     { id: 'overview', label: 'Visão Geral', icon: LayoutDashboard },
     { id: 'orders', label: 'Pedidos & Etiquetas', icon: ShoppingBag },
     { id: 'catalog', label: 'Produtos & Preços', icon: Package },
+    { id: 'categories', label: 'Categorias', icon: Tags },
     { id: 'datasheets', label: 'Fichas Técnicas', icon: FileText },
     { id: 'banners', label: 'Banners da Loja', icon: ImageIcon },
+    { id: 'appearance', label: 'Aparência & Logo', icon: Palette },
     { id: 'customers', label: 'Clientes & Salões', icon: Users },
     {
       id: 'tickets',
@@ -1407,6 +1427,36 @@ export function AdminPanel({ onBackToStore, onCatalogMutated }: AdminPanelProps)
             />
           )}
 
+          {/* TAB: CATEGORIES */}
+          {activeTab === 'categories' && adminToken && (
+            <AdminCategoriesTab
+              adminToken={adminToken}
+              categories={categories}
+              products={products}
+              onCategoriesChanged={(nextCategories) => {
+                setCategories(nextCategories);
+                onCatalogMutated();
+                void loadAllAdminData(adminToken);
+              }}
+              onFlash={flash}
+              onError={flashError}
+            />
+          )}
+
+          {/* TAB: APPEARANCE & LOGO */}
+          {activeTab === 'appearance' && adminToken && (
+            <AdminAppearanceTab
+              adminToken={adminToken}
+              initialTheme={theme}
+              onSaved={(nextTheme) => {
+                setTheme(nextTheme);
+                onCatalogMutated();
+              }}
+              onFlash={flash}
+              onError={flashError}
+            />
+          )}
+
           {/* TAB: CATALOG */}
           {activeTab === 'catalog' && (
             <div className="space-y-6">
@@ -1506,11 +1556,11 @@ export function AdminPanel({ onBackToStore, onCatalogMutated }: AdminPanelProps)
                       className="mt-1.5 h-10 w-full rounded-lg border border-[#D9D5CD] bg-white px-3 text-xs font-medium text-[#111113] focus:border-[#111113] focus:outline-none"
                     >
                       <option value="all">Todos os produtos do catálogo</option>
-                      <option value="home_care">Apenas Home Care</option>
-                      <option value="tratamentos">Apenas Tratamentos</option>
-                      <option value="ecotherapy">Apenas Ecotherapy</option>
-                      <option value="coloracao">Apenas Coloração KColor</option>
-                      <option value="finalizadores">Apenas Finalizadores</option>
+                      {categories.map((cat) => (
+                        <option key={cat.id} value={cat.id}>
+                          Apenas {cat.label}
+                        </option>
+                      ))}
                     </select>
                   </div>
                 </div>
@@ -1676,6 +1726,7 @@ export function AdminPanel({ onBackToStore, onCatalogMutated }: AdminPanelProps)
                   adminToken={adminToken}
                   product={productEditorState.product}
                   variant={productEditorState.variant}
+                  categories={categories}
                   professionalDiscountRate={settings.professionalDiscountRate}
                   consumerMarkupPercent={settings.consumerMarkupPercent ?? 100}
                   salonMarkupPercent={settings.salonMarkupPercent ?? 50}
