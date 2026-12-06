@@ -1,15 +1,20 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
   Check,
   ChevronLeft,
   ChevronRight,
   CreditCard,
+  LifeBuoy,
   Lock,
+  LogOut,
+  MapPin,
   MessageCircle,
+  Package,
   Search,
   ShieldCheck,
   ShoppingBag,
+  User,
   X,
 } from 'lucide-react';
 import {
@@ -114,10 +119,35 @@ export default function App() {
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
   const [accountModalOpen, setAccountModalOpen] = useState(false);
   const [accountModalTab, setAccountModalTab] = useState<CustomerAccountTab>('profile');
+  const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+  const accountMenuRef = useRef<HTMLDivElement | null>(null);
   const [orders, setOrders] = useState<OrderRecord[]>([]);
   const [ordersLoading, setOrdersLoading] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [failedBannerIds, setFailedBannerIds] = useState<Record<string, boolean>>({});
+
+  useEffect(() => {
+    if (!accountMenuOpen) return;
+    function handleOutsideClick(event: MouseEvent) {
+      if (
+        accountMenuRef.current &&
+        !accountMenuRef.current.contains(event.target as Node)
+      ) {
+        setAccountMenuOpen(false);
+      }
+    }
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === 'Escape') {
+        setAccountMenuOpen(false);
+      }
+    }
+    document.addEventListener('mousedown', handleOutsideClick);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handleOutsideClick);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [accountMenuOpen]);
 
   // Salon pricing is strictly locked unless customer account is connected
   const isSalonConnected = Boolean(user && authToken && user.accountType === 'professional');
@@ -508,7 +538,7 @@ export default function App() {
             K'enzza
           </button>
 
-          {/* Zone 2: 5 Concise Single-Line Navigation Links */}
+          {/* Zone 2: Concise Storefront Category Navigation */}
           <nav
             aria-label="Navegação principal"
             className="hidden items-center gap-7 text-sm font-medium text-[#52525B] md:flex"
@@ -542,31 +572,194 @@ export default function App() {
             >
               Salão Pro
             </button>
-            <button
-              type="button"
-              onClick={() => openAccountModal('orders')}
-              className="transition-colors hover:text-[#111113] whitespace-nowrap shrink-0"
-            >
-              Meus Pedidos
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                if (user) {
-                  openAccountModal('profile');
-                } else {
-                  setAuthDefaultProfile('consumer');
-                  setAuthModalOpen(true);
-                }
-              }}
-              className="transition-colors hover:text-[#111113] whitespace-nowrap shrink-0"
-            >
-              {user ? `Minha Conta · ${user.formattedPhone.slice(-4)}` : 'Entrar'}
-            </button>
           </nav>
 
-          {/* Zone 3: 1 Primary Action */}
-          <div className="flex items-center shrink-0">
+          {/* Zone 3: Account Icon Submenu + Shopping Bag */}
+          <div className="flex items-center gap-2.5 shrink-0">
+            <div ref={accountMenuRef} className="relative">
+              <button
+                type="button"
+                onClick={() => setAccountMenuOpen((prev) => !prev)}
+                aria-label={user ? 'Abrir menu da conta' : 'Entrar ou acessar conta'}
+                aria-expanded={accountMenuOpen}
+                aria-haspopup="menu"
+                title={user ? `Minha Conta · ${user.name || user.formattedPhone}` : 'Minha Conta'}
+                className={`relative inline-flex h-10 w-10 items-center justify-center rounded-lg border transition-colors ${
+                  accountMenuOpen
+                    ? 'border-[#111113] bg-[#111113] text-white'
+                    : 'border-[#E6E3DD] bg-white text-[#111113] hover:border-[#111113]'
+                }`}
+              >
+                <User className="h-4 w-4" />
+                {user && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-[#C9A96E] ring-2 ring-white"
+                  />
+                )}
+              </button>
+
+              {accountMenuOpen && (
+                <div
+                  role="menu"
+                  aria-label="Menu da conta"
+                  className="absolute right-0 top-[calc(100%+8px)] z-50 w-64 overflow-hidden rounded-xl border border-[#E6E3DD] bg-white shadow-xl"
+                >
+                  {user ? (
+                    <>
+                      <div className="border-b border-[#EFECE6] bg-[#FAF9F7] px-4 py-3">
+                        <p className="truncate text-sm font-semibold text-[#111113]">
+                          {user.name?.trim() || "Cliente K'enzza"}
+                        </p>
+                        <p className="mt-0.5 truncate text-xs text-[#71717A]">
+                          +55 {user.formattedPhone} ·{' '}
+                          {user.accountType === 'professional' ? 'Salão Pro' : 'Consumidor'}
+                        </p>
+                      </div>
+
+                      <div className="py-1.5">
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setAccountMenuOpen(false);
+                            openAccountModal('profile');
+                          }}
+                          className="flex w-full items-center gap-3 px-4 py-2.5 text-left text-sm font-medium text-[#111113] transition-colors hover:bg-[#FAF9F7]"
+                        >
+                          <User className="h-4 w-4 text-[#71717A]" />
+                          Minha Conta
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setAccountMenuOpen(false);
+                            openAccountModal('address');
+                          }}
+                          className="flex w-full items-center gap-3 px-4 py-2.5 text-left text-sm font-medium text-[#111113] transition-colors hover:bg-[#FAF9F7]"
+                        >
+                          <MapPin className="h-4 w-4 text-[#71717A]" />
+                          Meu Endereço
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setAccountMenuOpen(false);
+                            openAccountModal('orders');
+                          }}
+                          className="flex w-full items-center justify-between px-4 py-2.5 text-left text-sm font-medium text-[#111113] transition-colors hover:bg-[#FAF9F7]"
+                        >
+                          <span className="flex items-center gap-3">
+                            <Package className="h-4 w-4 text-[#71717A]" />
+                            Meus Pedidos
+                          </span>
+                          {orders.length > 0 && (
+                            <span className="text-xs font-semibold text-[#71717A] tabular-nums">
+                              {orders.length}
+                            </span>
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setAccountMenuOpen(false);
+                            openAccountModal('support');
+                          }}
+                          className="flex w-full items-center gap-3 px-4 py-2.5 text-left text-sm font-medium text-[#111113] transition-colors hover:bg-[#FAF9F7]"
+                        >
+                          <LifeBuoy className="h-4 w-4 text-[#71717A]" />
+                          Chamados e Suporte
+                        </button>
+                      </div>
+
+                      <div className="border-t border-[#EFECE6] py-1.5">
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setAccountMenuOpen(false);
+                            handleSignOut();
+                          }}
+                          className="flex w-full items-center gap-3 px-4 py-2.5 text-left text-sm font-medium text-[#991B1B] transition-colors hover:bg-[#FEF2F2]"
+                        >
+                          <LogOut className="h-4 w-4" />
+                          Sair da conta
+                        </button>
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <div className="border-b border-[#EFECE6] bg-[#FAF9F7] px-4 py-3">
+                        <p className="text-sm font-semibold text-[#111113]">
+                          Sua conta K&apos;enzza
+                        </p>
+                        <p className="mt-0.5 text-xs text-[#71717A]">
+                          Entre via WhatsApp ou SMS sem senha
+                        </p>
+                      </div>
+
+                      <div className="px-3 pt-3 pb-1.5">
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setAccountMenuOpen(false);
+                            setAuthDefaultProfile('consumer');
+                            setAuthModalOpen(true);
+                          }}
+                          className="flex h-9 w-full items-center justify-center rounded-lg bg-[#111113] px-3 text-xs font-semibold text-white transition-colors hover:bg-[#27272A]"
+                        >
+                          Entrar ou cadastrar
+                        </button>
+                      </div>
+
+                      <div className="py-1.5">
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setAccountMenuOpen(false);
+                            openAccountModal('profile');
+                          }}
+                          className="flex w-full items-center gap-3 px-4 py-2.5 text-left text-sm font-medium text-[#111113] transition-colors hover:bg-[#FAF9F7]"
+                        >
+                          <User className="h-4 w-4 text-[#71717A]" />
+                          Minha Conta
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setAccountMenuOpen(false);
+                            openAccountModal('orders');
+                          }}
+                          className="flex w-full items-center gap-3 px-4 py-2.5 text-left text-sm font-medium text-[#111113] transition-colors hover:bg-[#FAF9F7]"
+                        >
+                          <Package className="h-4 w-4 text-[#71717A]" />
+                          Meus Pedidos
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setAccountMenuOpen(false);
+                            openAccountModal('support');
+                          }}
+                          className="flex w-full items-center gap-3 px-4 py-2.5 text-left text-sm font-medium text-[#111113] transition-colors hover:bg-[#FAF9F7]"
+                        >
+                          <LifeBuoy className="h-4 w-4 text-[#71717A]" />
+                          Chamados e Suporte
+                        </button>
+                      </div>
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
+
             <button
               type="button"
               onClick={() => setCartOpen(true)}
