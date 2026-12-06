@@ -6,13 +6,13 @@
 }
 
 :root {
-  --store-bg: #FAF9F7;
+  --store-bg: #FFFFFF;
   --store-surface: #FFFFFF;
   --store-primary: #111113;
   --store-primary-contrast: #FFFFFF;
   --store-accent: #C9A96E;
   --store-text: #111113;
-  --store-header-bg: #FAF9F7;
+  --store-header-bg: #FFFFFF;
   --store-announcement-bg: #111113;
   --store-radius: 12px;
   --store-btn-radius: 8px;

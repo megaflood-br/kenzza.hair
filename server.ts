@@ -343,20 +343,35 @@ const integrationsConfig: IntegrationsConfigState = {
 };
 
 const DEFAULT_HERO_IMAGE = '/src/assets/images/hero_kenzza_salon_1796348734133.jpg';
+const DEFAULT_HERO_SLIDE_1 = '/src/assets/images/hero_slide_blindagem_1796522306966.jpg';
 
 const storeBanners: StoreBannersState = {
   announcement: {
-    enabled: true,
+    enabled: false,
     text: '',
   },
   heroBanners: [
     {
-      id: 'hero-principal-kenzza',
+      id: 'hero-blindagem-kenzza',
       active: true,
       order: 0,
+      layout: 'full_image',
+      showTextOverlay: true,
+      kicker: "K'enzza Hair Professional · Alta Performance",
+      title: 'Blindagem invisível e proteção máxima.',
+      subtitle:
+        'Sérum e tratamentos de alta performance com silicones nobres e ativos reconstrutores que blindam a fibra capilar sem pesar nos fios.',
+      ctaLabel: 'Compre agora',
+      ctaAction: 'catalog',
+      imageUrl: DEFAULT_HERO_SLIDE_1,
+    },
+    {
+      id: 'hero-principal-kenzza',
+      active: true,
+      order: 1,
       layout: 'split',
       showTextOverlay: true,
-      kicker: "K'enzza Hair Professional · kenzza.com.br",
+      kicker: "K'enzza Hair Professional · Salão Pro",
       title: 'Engenharia capilar de salão com compra em segundos.',
       subtitle:
         'Reconstrução molecular, coloração KColor e nutrição botânica Ecotherapy. Entre sem senha via WhatsApp ou SMS e finalize com Pix ou 12x seguros na InfinitePay.',
@@ -592,11 +607,21 @@ function loadPersistedStoreConfig(): void {
         const label = typeof item.label === 'string' ? item.label.trim().slice(0, 50) : '';
         if (!id || !label || seen.has(id)) continue;
         seen.add(id);
+        const defaultMatch = DEFAULT_STORE_CATEGORIES.find((d) => d.id === id);
+        const persistedImg =
+          typeof item.imageUrl === 'string' && isAllowedProductImageUrl(item.imageUrl.trim())
+            ? item.imageUrl.trim()
+            : defaultMatch?.imageUrl || '';
         validCats.push({
           id,
           label,
+          subtitle:
+            typeof item.subtitle === 'string' && item.subtitle.trim()
+              ? item.subtitle.trim().slice(0, 60)
+              : defaultMatch?.subtitle || '',
           description:
             typeof item.description === 'string' ? item.description.trim().slice(0, 180) : '',
+          imageUrl: persistedImg,
           active: item.active !== false,
           showInHeader: Boolean(item.showInHeader),
           order: typeof item.order === 'number' && Number.isFinite(item.order) ? item.order : i,
@@ -3412,12 +3437,21 @@ async function createServer() {
       res.status(400).json({ error: 'Limite máximo de 30 categorias atingido.' });
       return;
     }
+    const subtitle =
+      typeof req.body?.subtitle === 'string' ? req.body.subtitle.trim().slice(0, 60) : '';
     const description =
       typeof req.body?.description === 'string' ? req.body.description.trim().slice(0, 180) : '';
+    const rawImg = typeof req.body?.imageUrl === 'string' ? req.body.imageUrl.trim() : '';
+    if (rawImg && !isAllowedProductImageUrl(rawImg)) {
+      res.status(400).json({ error: 'Imagem de categoria inválida.' });
+      return;
+    }
     const newCat: StoreCategoryRecord = {
       id,
       label,
+      subtitle,
       description,
+      imageUrl: rawImg,
       active: req.body?.active !== false,
       showInHeader: Boolean(req.body?.showInHeader),
       order: storeCategories.length,
@@ -3472,8 +3506,22 @@ async function createServer() {
         }
       }
     }
+    if (typeof req.body?.subtitle === 'string') {
+      cat.subtitle = req.body.subtitle.trim().slice(0, 60);
+    }
     if (typeof req.body?.description === 'string') {
       cat.description = req.body.description.trim().slice(0, 180);
+    }
+    if (typeof req.body?.imageUrl === 'string') {
+      const trimmedImg = req.body.imageUrl.trim();
+      if (trimmedImg === '') {
+        cat.imageUrl = '';
+      } else if (!isAllowedProductImageUrl(trimmedImg)) {
+        res.status(400).json({ error: 'Imagem de categoria inválida.' });
+        return;
+      } else {
+        cat.imageUrl = trimmedImg;
+      }
     }
     if (typeof req.body?.active === 'boolean') {
       const activeCount = storeCategories.filter((c) => c.active).length;
@@ -5200,6 +5248,11 @@ async function createServer() {
     app.use(vite.middlewares);
   } else {
     const distPath = path.resolve(__dirname, 'dist');
+    const editorialImagesPath = path.resolve(__dirname, 'src', 'assets', 'images');
+    app.use(
+      '/src/assets/images',
+      express.static(editorialImagesPath, { maxAge: '7d', dotfiles: 'deny' })
+    );
     app.use(express.static(distPath));
     app.get('*', (_req, res) => {
       res.sendFile(path.join(distPath, 'index.html'));

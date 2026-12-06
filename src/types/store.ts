@@ -221,7 +221,9 @@ export interface StoreBannersConfig {
 export interface StoreCategoryRecord {
   id: string;
   label: string;
+  subtitle?: string;
   description?: string;
+  imageUrl?: string;
   active: boolean;
   showInHeader: boolean;
   order: number;
@@ -258,40 +260,50 @@ export interface StoreThemeConfig {
 export const DEFAULT_STORE_CATEGORIES: StoreCategoryRecord[] = [
   {
     id: 'home_care',
-    label: 'Home Care',
+    label: 'Uso Diário',
+    subtitle: 'Home Care',
     description: 'Manutenção diária com ativos profissionais de salão.',
+    imageUrl: '/src/assets/images/cat_home_care_wash_1796522304549.jpg',
     active: true,
-    showInHeader: false,
+    showInHeader: true,
     order: 0,
   },
   {
     id: 'tratamentos',
-    label: 'Tratamentos',
+    label: 'Hidratação',
+    subtitle: 'Nutrição & Tratamentos',
     description: 'Reconstrução molecular, nutrição e recuperação intensa.',
+    imageUrl: '/src/assets/images/cat_tratamentos_shine_1796522307132.jpg',
     active: true,
     showInHeader: true,
     order: 1,
   },
   {
-    id: 'coloracao',
-    label: 'Coloração KColor',
-    description: 'Coloração permanente e matizadores de alta fidelidade.',
+    id: 'ecotherapy',
+    label: 'Cachos & Botânica',
+    subtitle: 'Ecotherapy · Definição',
+    description: 'Fórmulas botânicas pós-química, definição e nutrição.',
+    imageUrl: '/src/assets/images/cat_ecotherapy_curls_1796522307208.jpg',
     active: true,
     showInHeader: true,
     order: 2,
   },
   {
-    id: 'ecotherapy',
-    label: 'Ecotherapy',
-    description: 'Fórmulas botânicas pós-química e prolongamento de liso.',
+    id: 'coloracao',
+    label: 'Colorações',
+    subtitle: "K'enzza Color",
+    description: 'Coloração permanente e matizadores de alta fidelidade.',
+    imageUrl: '/src/assets/images/cat_coloracao_copper_1796522307177.jpg',
     active: true,
-    showInHeader: false,
+    showInHeader: true,
     order: 3,
   },
   {
     id: 'finalizadores',
     label: 'Finalizadores',
+    subtitle: 'Toque Final',
     description: 'Proteção térmica, brilho espelhado e controle de frizz.',
+    imageUrl: '/src/assets/images/cat_finalizadores_styling_1796522306923.jpg',
     active: true,
     showInHeader: false,
     order: 4,
@@ -305,10 +317,10 @@ export const DEFAULT_STORE_THEME: StoreThemeConfig = {
   showBrandTextWithLogo: false,
   primaryColor: '#111113',
   accentColor: '#C9A96E',
-  backgroundColor: '#FAF9F7',
+  backgroundColor: '#FFFFFF',
   surfaceColor: '#FFFFFF',
   textColor: '#111113',
-  headerBgColor: '#FAF9F7',
+  headerBgColor: '#FFFFFF',
   announcementBgColor: '#111113',
   fontPairing: 'editorial_luxury',
   borderRadius: 'balanced',

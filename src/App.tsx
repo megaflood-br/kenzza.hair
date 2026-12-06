@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
   Check,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   CreditCard,
@@ -54,22 +55,39 @@ import {
   type UserProfile,
 } from './types/store';
 
+const HERO_SLIDE_BLINDAGEM = '/src/assets/images/hero_slide_blindagem_1796522306966.jpg';
 const HERO_IMAGE = '/src/assets/images/hero_kenzza_salon_1796348734133.jpg';
 
-const DEFAULT_HERO_BANNER: HeroBannerItem = {
-  id: 'hero-principal-kenzza',
-  active: true,
-  order: 0,
-  layout: 'split',
-  showTextOverlay: true,
-  kicker: "K'enzza Hair Professional · kenzza.com.br",
-  title: 'Engenharia capilar de salão com compra em segundos.',
-  subtitle:
-    'Reconstrução molecular, coloração KColor e nutrição botânica Ecotherapy. Entre sem senha via WhatsApp ou SMS e finalize com Pix ou 12x seguros na InfinitePay.',
-  ctaLabel: 'Explorar catálogo',
-  ctaAction: 'catalog',
-  imageUrl: HERO_IMAGE,
-};
+const DEFAULT_HERO_BANNERS: HeroBannerItem[] = [
+  {
+    id: 'hero-blindagem-kenzza',
+    active: true,
+    order: 0,
+    layout: 'full_image',
+    showTextOverlay: true,
+    kicker: "K'ENZZA PROFESSIONAL · SILIC ALL-IMPACT",
+    title: 'BLINDAGEM INVISÍVEL E PROTEÇÃO MÁXIMA',
+    subtitle:
+      'Sérum de alta performance com silicones nobres e vitamina E. Formação de película protetora (film coating) que blinda a fibra capilar contra agressões externas e térmicas, sem pesar nos fios.',
+    ctaLabel: 'Compre agora',
+    ctaAction: 'catalog',
+    imageUrl: HERO_SLIDE_BLINDAGEM,
+  },
+  {
+    id: 'hero-principal-kenzza',
+    active: true,
+    order: 1,
+    layout: 'split',
+    showTextOverlay: true,
+    kicker: "K'enzza Hair Professional · kenzza.com.br",
+    title: 'Engenharia capilar de salão com compra em segundos.',
+    subtitle:
+      'Reconstrução molecular, coloração KColor e nutrição botânica Ecotherapy. Entre sem senha via WhatsApp ou SMS e finalize com Pix ou 12x seguros na InfinitePay.',
+    ctaLabel: 'Explorar catálogo',
+    ctaAction: 'catalog',
+    imageUrl: HERO_IMAGE,
+  },
+];
 
 export default function App() {
   const [view, setView] = useState<'store' | 'checkout' | 'admin'>(() =>
@@ -92,8 +110,8 @@ export default function App() {
   });
 
   const [storeBanners, setStoreBanners] = useState<StoreBannersConfig>({
-    announcement: { enabled: true, text: '' },
-    heroBanners: [DEFAULT_HERO_BANNER],
+    announcement: { enabled: false, text: '' },
+    heroBanners: DEFAULT_HERO_BANNERS,
   });
   const [storeCategories, setStoreCategories] = useState<StoreCategoryRecord[]>(
     DEFAULT_STORE_CATEGORIES
@@ -123,24 +141,36 @@ export default function App() {
   const [accountModalTab, setAccountModalTab] = useState<CustomerAccountTab>('profile');
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const accountMenuRef = useRef<HTMLDivElement | null>(null);
+  const [hairMenuOpen, setHairMenuOpen] = useState(false);
+  const hairMenuRef = useRef<HTMLDivElement | null>(null);
   const [orders, setOrders] = useState<OrderRecord[]>([]);
   const [ordersLoading, setOrdersLoading] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [failedBannerIds, setFailedBannerIds] = useState<Record<string, boolean>>({});
+  const [failedCategoryIds, setFailedCategoryIds] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
-    if (!accountMenuOpen) return;
+    if (!accountMenuOpen && !hairMenuOpen) return;
     function handleOutsideClick(event: MouseEvent) {
       if (
+        accountMenuOpen &&
         accountMenuRef.current &&
         !accountMenuRef.current.contains(event.target as Node)
       ) {
         setAccountMenuOpen(false);
       }
+      if (
+        hairMenuOpen &&
+        hairMenuRef.current &&
+        !hairMenuRef.current.contains(event.target as Node)
+      ) {
+        setHairMenuOpen(false);
+      }
     }
     function handleKeyDown(event: KeyboardEvent) {
       if (event.key === 'Escape') {
         setAccountMenuOpen(false);
+        setHairMenuOpen(false);
       }
     }
     document.addEventListener('mousedown', handleOutsideClick);
@@ -149,7 +179,7 @@ export default function App() {
       document.removeEventListener('mousedown', handleOutsideClick);
       document.removeEventListener('keydown', handleKeyDown);
     };
-  }, [accountMenuOpen]);
+  }, [accountMenuOpen, hairMenuOpen]);
 
   // Salon pricing is strictly locked unless customer account is connected
   const isSalonConnected = Boolean(user && authToken && user.accountType === 'professional');
@@ -177,13 +207,13 @@ export default function App() {
         if (data.banners && typeof data.banners === 'object') {
           setStoreBanners({
             announcement: {
-              enabled: data.banners.announcement?.enabled !== false,
+              enabled: data.banners.announcement?.enabled === true,
               text: String(data.banners.announcement?.text || ''),
             },
             heroBanners:
               Array.isArray(data.banners.heroBanners) && data.banners.heroBanners.length > 0
                 ? data.banners.heroBanners
-                : [DEFAULT_HERO_BANNER],
+                : DEFAULT_HERO_BANNERS,
           });
           setActiveSlideIndex(0);
         }
@@ -199,10 +229,10 @@ export default function App() {
     const isHex = (v: string) => /^#[0-9A-Fa-f]{6}$/.test(v);
     const primary = isHex(storeTheme.primaryColor) ? storeTheme.primaryColor : '#111113';
     const accent = isHex(storeTheme.accentColor) ? storeTheme.accentColor : '#C9A96E';
-    const bg = isHex(storeTheme.backgroundColor) ? storeTheme.backgroundColor : '#FAF9F7';
+    const bg = isHex(storeTheme.backgroundColor) ? storeTheme.backgroundColor : '#FFFFFF';
     const surface = isHex(storeTheme.surfaceColor) ? storeTheme.surfaceColor : '#FFFFFF';
     const text = isHex(storeTheme.textColor) ? storeTheme.textColor : '#111113';
-    const headerBg = isHex(storeTheme.headerBgColor) ? storeTheme.headerBgColor : '#FAF9F7';
+    const headerBg = isHex(storeTheme.headerBgColor) ? storeTheme.headerBgColor : '#FFFFFF';
     const annBg = isHex(storeTheme.announcementBgColor)
       ? storeTheme.announcementBgColor
       : '#111113';
@@ -285,7 +315,7 @@ export default function App() {
 
   const activeHeroBanners = useMemo(() => {
     const visible = storeBanners.heroBanners.filter((b) => b.active);
-    return visible.length > 0 ? visible : [DEFAULT_HERO_BANNER];
+    return visible.length > 0 ? visible : DEFAULT_HERO_BANNERS;
   }, [storeBanners.heroBanners]);
 
   useEffect(() => {
@@ -550,10 +580,9 @@ export default function App() {
   const pixDiscountPercent = Math.round(storeSettings.pixDiscountRate * 100);
 
   const currentBanner =
-    activeHeroBanners[activeSlideIndex % activeHeroBanners.length] || DEFAULT_HERO_BANNER;
+    activeHeroBanners[activeSlideIndex % activeHeroBanners.length] || DEFAULT_HERO_BANNERS[0];
 
   const visibleCategories = storeCategories.filter((c) => c.active);
-  const headerCategories = visibleCategories.filter((c) => c.showInHeader).slice(0, 4);
   const filterCategories: Array<{ id: 'all' | ProductCategory; label: string }> = [
     { id: 'all', label: 'Todos' },
     ...visibleCategories.map((c) => ({ id: c.id, label: c.label })),
@@ -561,6 +590,8 @@ export default function App() {
   const announcementTextColor = getContrastTextColor(storeTheme.announcementBgColor);
   const headerTextColor = getContrastTextColor(storeTheme.headerBgColor);
   const brandLabel = storeTheme.brandName?.trim() || "K'enzza";
+  const brandInitial = brandLabel.replace(/[^A-Za-zÀ-ÿ0-9]/g, '').charAt(0).toUpperCase() || 'K';
+  const accountInitial = user?.name?.trim()?.charAt(0).toUpperCase() || '';
   const hasVisibleLogo = Boolean(storeTheme.logoUrl && !logoBroken);
 
   const productCardStyleClass =
@@ -601,53 +632,158 @@ export default function App() {
         </div>
       )}
 
-      {/* Strict 3-Zone Top Bar Contract */}
+      {/* Crisp Editorial Top Bar */}
       <header
-        className="sticky top-0 z-40 border-b border-black/10 bg-[var(--store-header-bg)]/95 backdrop-blur-sm"
+        className="sticky top-0 z-40 border-b border-[#EFECE6] bg-[var(--store-header-bg)]/95 backdrop-blur-md"
         style={{ color: headerTextColor }}
       >
-        <div className="mx-auto flex h-16 max-w-[1440px] items-center justify-between gap-8 px-4 sm:px-8">
-          {/* Zone 1: Brand Logo or Single-Line Wordmark */}
+        <div className="mx-auto flex h-[74px] max-w-[1380px] items-center justify-between gap-4 px-4 sm:gap-6 sm:px-8">
+          {/* Zone 1: Brand Monogram + Wordmark or Uploaded Logo */}
           <button
             type="button"
             onClick={() => {
               setView('store');
               window.scrollTo({ top: 0, behavior: 'smooth' });
             }}
-            className="inline-flex items-center gap-2.5 whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-3 whitespace-nowrap shrink-0"
           >
-            {hasVisibleLogo && (
+            {hasVisibleLogo ? (
               <img
                 src={storeTheme.logoUrl}
                 alt={brandLabel}
                 referrerPolicy="no-referrer"
                 onError={() => setLogoBroken(true)}
                 style={{ height: `${storeTheme.logoHeightPx}px` }}
-                className="w-auto max-w-[180px] object-contain"
+                className="w-auto max-w-[175px] object-contain"
               />
+            ) : (
+              <span
+                aria-hidden="true"
+                className="inline-flex h-9 w-9 items-center justify-center rounded-[4px] border border-current/25 font-display text-2xl font-bold leading-none"
+              >
+                {brandInitial}
+              </span>
             )}
             {(!hasVisibleLogo || storeTheme.showBrandTextWithLogo) && (
-              <span className="font-display text-2xl font-bold tracking-tight">
+              <span className="font-display text-[24px] font-bold uppercase tracking-[0.14em]">
                 {brandLabel}
               </span>
             )}
           </button>
 
-          {/* Zone 2: Dynamic Storefront Category Navigation */}
+          {/* Zone 2: Rounded Pill Search Bar */}
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              setView('store');
+              setActiveCategory('all');
+              window.setTimeout(() => {
+                document.getElementById('catalogo')?.scrollIntoView({ behavior: 'smooth' });
+              }, 30);
+            }}
+            className="relative hidden flex-1 max-w-[340px] lg:block"
+          >
+            <input
+              type="search"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="O QUE VOCÊ PROCURA?"
+              aria-label="Buscar produtos no catálogo"
+              className="h-10 w-full rounded-full border border-[#ECEAE4] bg-[#F5F5F7] pl-5 pr-11 text-xs font-medium tracking-[0.06em] text-[#111113] placeholder:text-[11px] placeholder:tracking-[0.12em] placeholder:text-[#71717A] transition-colors focus:border-[var(--store-accent)] focus:bg-white focus:outline-none"
+            />
+            <button
+              type="submit"
+              aria-label="Pesquisar"
+              className="absolute right-1.5 top-1/2 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-full text-[#52525B] transition-colors hover:bg-black/5 hover:text-[#111113]"
+            >
+              <Search className="h-4 w-4" />
+            </button>
+          </form>
+
+          {/* Zone 3: Minimal Tracked Editorial Navigation */}
           <nav
             aria-label="Navegação principal"
-            className="hidden items-center gap-7 text-sm font-medium opacity-80 md:flex"
+            className="hidden items-center gap-6 text-[11px] font-semibold uppercase tracking-[0.15em] md:flex"
           >
-            {headerCategories.map((cat) => (
+            <button
+              type="button"
+              onClick={() => {
+                setView('store');
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+              }}
+              className="opacity-80 transition-opacity hover:opacity-100 whitespace-nowrap shrink-0"
+            >
+              Início
+            </button>
+
+            {/* "Para seu cabelo" Dropdown with Active Categories */}
+            <div ref={hairMenuRef} className="relative">
               <button
-                key={cat.id}
                 type="button"
-                onClick={() => navigateToCategory(cat.id)}
-                className="transition-opacity hover:opacity-100 whitespace-nowrap shrink-0"
+                onClick={() => setHairMenuOpen((prev) => !prev)}
+                aria-expanded={hairMenuOpen}
+                aria-haspopup="menu"
+                className="inline-flex items-center gap-1.5 opacity-85 transition-opacity hover:opacity-100 whitespace-nowrap shrink-0"
               >
-                {cat.label}
+                <span>Para seu cabelo</span>
+                <ChevronDown
+                  className={`h-3.5 w-3.5 transition-transform duration-200 ${
+                    hairMenuOpen ? 'rotate-180' : ''
+                  }`}
+                />
               </button>
-            ))}
+
+              {hairMenuOpen && (
+                <div
+                  role="menu"
+                  aria-label="Categorias para seu cabelo"
+                  className="absolute left-0 top-[calc(100%+14px)] z-50 w-64 overflow-hidden rounded-2xl border border-[#EFECE6] bg-white py-2 text-[#111113] shadow-xl normal-case tracking-normal"
+                >
+                  {visibleCategories.map((cat) => (
+                    <button
+                      key={cat.id}
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setHairMenuOpen(false);
+                        navigateToCategory(cat.id);
+                      }}
+                      className="flex w-full items-center justify-between px-4 py-2.5 text-left transition-colors hover:bg-[#FAF9F7]"
+                    >
+                      <span className="text-sm font-medium text-[#111113]">{cat.label}</span>
+                      {cat.subtitle && (
+                        <span className="text-[10px] font-semibold uppercase tracking-[0.14em] text-[#B08A47]">
+                          {cat.subtitle}
+                        </span>
+                      )}
+                    </button>
+                  ))}
+                  <div className="mt-1 border-t border-[#EFECE6] pt-1">
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setHairMenuOpen(false);
+                        navigateToCategory('all');
+                      }}
+                      className="flex w-full items-center justify-between px-4 py-2 text-left text-xs font-semibold uppercase tracking-[0.12em] text-[#71717A] transition-colors hover:bg-[#FAF9F7] hover:text-[#111113]"
+                    >
+                      <span>Ver catálogo completo</span>
+                      <ArrowRight className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => navigateToCategory('all')}
+              className="opacity-80 transition-opacity hover:opacity-100 whitespace-nowrap shrink-0"
+            >
+              Produtos
+            </button>
+
             <button
               type="button"
               onClick={() => {
@@ -659,14 +795,29 @@ export default function App() {
                   }, 40);
                 }
               }}
-              className="transition-opacity hover:opacity-100 whitespace-nowrap shrink-0"
+              className="opacity-80 transition-opacity hover:opacity-100 whitespace-nowrap shrink-0"
             >
               Salão Pro
             </button>
           </nav>
 
-          {/* Zone 3: Account Icon Submenu + Shopping Bag */}
-          <div className="flex items-center gap-2.5 shrink-0">
+          {/* Zone 4: Minimal Bag Icon + Circular Gold-Ring Account Submenu */}
+          <div className="flex items-center gap-3.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setCartOpen(true)}
+              aria-label={`Abrir sacola com ${totalCartItems} itens`}
+              title="Sacola de compras"
+              className="relative inline-flex h-10 w-10 items-center justify-center rounded-full text-current transition-colors hover:bg-black/5"
+            >
+              <ShoppingBag className="h-[21px] w-[21px] stroke-[1.7]" />
+              {totalCartItems > 0 && (
+                <span className="absolute right-0.5 top-0.5 flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-[var(--store-primary)] px-1 text-[10px] font-bold text-[var(--store-primary-contrast)] ring-2 ring-[var(--store-header-bg)] tabular-nums">
+                  {totalCartItems}
+                </span>
+              )}
+            </button>
+
             <div ref={accountMenuRef} className="relative">
               <button
                 type="button"
@@ -675,18 +826,12 @@ export default function App() {
                 aria-expanded={accountMenuOpen}
                 aria-haspopup="menu"
                 title={user ? `Minha Conta · ${user.name || user.formattedPhone}` : 'Minha Conta'}
-                className={`relative inline-flex h-10 w-10 items-center justify-center rounded-lg border transition-colors ${
-                  accountMenuOpen
-                    ? 'border-[#111113] bg-[#111113] text-white'
-                    : 'border-[#E6E3DD] bg-white text-[#111113] hover:border-[#111113]'
-                }`}
+                className="relative inline-flex h-9 w-9 items-center justify-center rounded-full bg-[var(--store-primary)] text-xs font-bold text-[var(--store-primary-contrast)] ring-2 ring-[var(--store-accent)] transition-transform hover:scale-105"
               >
-                <User className="h-4 w-4" />
-                {user && (
-                  <span
-                    aria-hidden="true"
-                    className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-[#C9A96E] ring-2 ring-white"
-                  />
+                {user && accountInitial ? (
+                  <span>{accountInitial}</span>
+                ) : (
+                  <User className="h-4 w-4" />
                 )}
               </button>
 
@@ -694,7 +839,7 @@ export default function App() {
                 <div
                   role="menu"
                   aria-label="Menu da conta"
-                  className="absolute right-0 top-[calc(100%+8px)] z-50 w-64 overflow-hidden rounded-xl border border-[#E6E3DD] bg-white shadow-xl"
+                  className="absolute right-0 top-[calc(100%+10px)] z-50 w-64 overflow-hidden rounded-2xl border border-[#E6E3DD] bg-white text-[#111113] shadow-xl"
                 >
                   {user ? (
                     <>
@@ -785,7 +930,7 @@ export default function App() {
                     <>
                       <div className="border-b border-[#EFECE6] bg-[#FAF9F7] px-4 py-3">
                         <p className="text-sm font-semibold text-[#111113]">
-                          Sua conta K&apos;enzza
+                          Sua conta {brandLabel}
                         </p>
                         <p className="mt-0.5 text-xs text-[#71717A]">
                           Entre via WhatsApp ou SMS sem senha
@@ -801,7 +946,7 @@ export default function App() {
                             setAuthDefaultProfile('consumer');
                             setAuthModalOpen(true);
                           }}
-                          className="flex h-9 w-full items-center justify-center rounded-lg bg-[#111113] px-3 text-xs font-semibold text-white transition-colors hover:bg-[#27272A]"
+                          className="flex h-9 w-full items-center justify-center rounded-lg bg-[var(--store-primary)] px-3 text-xs font-semibold text-[var(--store-primary-contrast)] transition-opacity hover:opacity-90"
                         >
                           Entrar ou cadastrar
                         </button>
@@ -850,15 +995,6 @@ export default function App() {
                 </div>
               )}
             </div>
-
-            <button
-              type="button"
-              onClick={() => setCartOpen(true)}
-              className="inline-flex h-10 items-center gap-2 rounded-[var(--store-btn-radius)] bg-[var(--store-primary)] px-4 text-xs font-semibold text-[var(--store-primary-contrast)] transition-opacity hover:opacity-90 whitespace-nowrap shrink-0"
-            >
-              <ShoppingBag className="h-4 w-4 text-[var(--store-accent)]" />
-              <span className="tabular-nums">Sacola ({totalCartItems})</span>
-            </button>
           </div>
         </div>
       </header>
@@ -881,138 +1017,11 @@ export default function App() {
         </main>
       ) : (
         <main>
-          {/* Section 1: Dynamic Admin-Configurable Hero Banner Showcase */}
-          <section className="relative bg-[#0E0E11] text-[#FAF9F7]">
-            {currentBanner.layout === 'full_image' ? (
-              <div className="relative mx-auto min-h-[380px] max-w-[1440px] overflow-hidden bg-[#18181B] lg:min-h-[540px]">
-                {!failedBannerIds[currentBanner.id] ? (
-                  <picture>
-                    {currentBanner.mobileImageUrl && (
-                      <source
-                        media="(max-width: 767px)"
-                        srcSet={currentBanner.mobileImageUrl}
-                      />
-                    )}
-                    <img
-                      src={currentBanner.imageUrl}
-                      alt={currentBanner.title || "Banner K'enzza Hair Professional"}
-                      referrerPolicy="no-referrer"
-                      onError={() =>
-                        setFailedBannerIds((prev) => ({ ...prev, [currentBanner.id]: true }))
-                      }
-                      onClick={
-                        !currentBanner.showTextOverlay
-                          ? () => handleBannerAction(currentBanner)
-                          : undefined
-                      }
-                      className={`h-full min-h-[380px] w-full object-cover lg:min-h-[540px] ${
-                        !currentBanner.showTextOverlay ? 'cursor-pointer' : ''
-                      }`}
-                    />
-                  </picture>
-                ) : (
-                  <div className="flex min-h-[380px] w-full items-center justify-center bg-gradient-to-br from-[#18181B] to-[#0E0E11] p-8 text-center lg:min-h-[540px]">
-                    <span className="font-display text-3xl text-[#C9A96E]">
-                      {currentBanner.title || "K'enzza Hair Professional"}
-                    </span>
-                  </div>
-                )}
-
-                {currentBanner.showTextOverlay && (
-                  <div className="absolute inset-0 flex items-center bg-gradient-to-r from-black/80 via-black/45 to-transparent">
-                    <div className="max-w-2xl px-6 py-12 sm:px-12 lg:px-16">
-                      {currentBanner.kicker && (
-                        <p className="text-xs font-medium tracking-wide text-[#C9A96E]">
-                          {currentBanner.kicker}
-                        </p>
-                      )}
-                      {currentBanner.title && (
-                        <h1 className="mt-3 font-display text-4xl font-semibold leading-[1.08] tracking-tight text-white [text-wrap:balance] sm:text-5xl lg:text-[3.5rem]">
-                          {currentBanner.title}
-                        </h1>
-                      )}
-                      {currentBanner.subtitle && (
-                        <p className="mt-4 max-w-lg text-base leading-relaxed text-[#E4E4E7]">
-                          {currentBanner.subtitle}
-                        </p>
-                      )}
-                      {currentBanner.ctaLabel && (
-                        <div className="mt-7">
-                          <button
-                            type="button"
-                            onClick={() => handleBannerAction(currentBanner)}
-                            className="inline-flex h-12 items-center gap-2 rounded-lg bg-[#FAF9F7] px-6 text-sm font-semibold text-[#111113] transition-colors hover:bg-[#EAE6DE] whitespace-nowrap"
-                          >
-                            {currentBanner.ctaLabel}
-                            <ArrowRight className="h-4 w-4" />
-                          </button>
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                )}
-              </div>
-            ) : (
-              <div className="mx-auto grid max-w-[1440px] grid-cols-1 items-stretch lg:grid-cols-12">
-                <div className="flex flex-col justify-center px-6 py-14 sm:px-10 lg:col-span-6 lg:px-14 lg:py-20">
-                  {currentBanner.kicker && (
-                    <p className="text-xs font-medium tracking-wide text-[#C9A96E]">
-                      {currentBanner.kicker}
-                    </p>
-                  )}
-                  <h1 className="mt-4 max-w-xl font-display text-4xl font-semibold leading-[1.08] tracking-tight text-white [text-wrap:balance] sm:text-5xl lg:text-[3.5rem]">
-                    {currentBanner.title ||
-                      'Engenharia capilar de salão com compra em segundos.'}
-                  </h1>
-                  {currentBanner.subtitle && (
-                    <p className="mt-5 max-w-lg text-base leading-relaxed text-[#D4D4D8]">
-                      {currentBanner.subtitle}
-                    </p>
-                  )}
-
-                  <div className="mt-8 flex flex-wrap items-center gap-4">
-                    <button
-                      type="button"
-                      onClick={() => handleBannerAction(currentBanner)}
-                      className="inline-flex h-12 items-center gap-2 rounded-lg bg-[#FAF9F7] px-6 text-sm font-semibold text-[#111113] transition-colors hover:bg-[#EAE6DE] whitespace-nowrap"
-                    >
-                      {currentBanner.ctaLabel || 'Explorar catálogo'}
-                      <ArrowRight className="h-4 w-4" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        user ? openAccountModal('profile') : setAuthModalOpen(true)
-                      }
-                      className="inline-flex h-12 items-center gap-2 rounded-lg border border-white/25 px-5 text-sm font-medium text-white transition-colors hover:border-white/60 whitespace-nowrap"
-                    >
-                      <MessageCircle className="h-4 w-4 text-[#C9A96E]" />
-                      {user ? 'Minha conta verificada' : 'Entrar via WhatsApp / SMS'}
-                    </button>
-                  </div>
-
-                  {/* Claim-adjacent concise proof strip */}
-                  <div className="mt-10 grid grid-cols-3 gap-6 border-t border-white/10 pt-6 text-xs">
-                    <div>
-                      <p className="font-semibold text-white">Login sem senha</p>
-                      <p className="mt-0.5 text-[#A1A1AA]">Código via WhatsApp ou SMS</p>
-                    </div>
-                    <div>
-                      <p className="font-semibold text-white">Tabela Salão Exclusiva</p>
-                      <p className="mt-0.5 text-[#A1A1AA]">
-                        Conecte seu cadastro para liberar
-                      </p>
-                    </div>
-                    <div>
-                      <p className="font-semibold text-white">InfinitePay</p>
-                      <p className="mt-0.5 text-[#A1A1AA]">
-                        Pix {pixDiscountPercent}% OFF ou até {storeSettings.maxInstallments}x
-                      </p>
-                    </div>
-                  </div>
-                </div>
-
-                <div className="relative min-h-[320px] bg-[#18181B] lg:col-span-6 lg:min-h-[540px]">
+          {/* Section 1: Contained Soft-Rounded Hero Slider */}
+          <section className="mx-auto max-w-[1380px] px-4 pt-5 sm:px-8 sm:pt-7">
+            <div className="relative overflow-hidden rounded-[28px] bg-[#141218] text-[#FAF9F7] shadow-[0_18px_45px_-28px_rgba(17,17,19,0.45)]">
+              {currentBanner.layout === 'full_image' ? (
+                <div className="relative min-h-[340px] w-full sm:min-h-[400px] lg:h-[440px]">
                   {!failedBannerIds[currentBanner.id] ? (
                     <picture>
                       {currentBanner.mobileImageUrl && (
@@ -1023,78 +1032,256 @@ export default function App() {
                       )}
                       <img
                         src={currentBanner.imageUrl}
-                        alt={
-                          currentBanner.title ||
-                          "Linha profissional K'enzza Hair Professional em frascos preto fosco e dourado escovado"
-                        }
+                        alt={currentBanner.title || "Banner K'enzza Hair Professional"}
                         referrerPolicy="no-referrer"
                         onError={() =>
-                          setFailedBannerIds((prev) => ({
-                            ...prev,
-                            [currentBanner.id]: true,
-                          }))
+                          setFailedBannerIds((prev) => ({ ...prev, [currentBanner.id]: true }))
                         }
-                        className="h-full w-full object-cover"
+                        onClick={
+                          !currentBanner.showTextOverlay
+                            ? () => handleBannerAction(currentBanner)
+                            : undefined
+                        }
+                        className={`h-full min-h-[340px] w-full object-cover object-center sm:min-h-[400px] lg:h-[440px] ${
+                          !currentBanner.showTextOverlay ? 'cursor-pointer' : ''
+                        }`}
                       />
                     </picture>
                   ) : (
-                    <div className="flex h-full w-full items-center justify-center bg-gradient-to-br from-[#18181B] to-[#0E0E11] p-8 text-center">
+                    <div className="flex min-h-[340px] w-full items-center justify-center bg-gradient-to-br from-[#231D2D] to-[#111113] p-8 text-center lg:h-[440px]">
                       <span className="font-display text-3xl text-[#C9A96E]">
-                        K'enzza Hair Professional
+                        {currentBanner.title || "K'enzza Hair Professional"}
                       </span>
                     </div>
                   )}
-                </div>
-              </div>
-            )}
 
-            {/* Minimal Carousel Navigation when 2+ banners are active */}
-            {activeHeroBanners.length > 1 && (
-              <>
-                <button
-                  type="button"
-                  aria-label="Banner anterior"
-                  onClick={() =>
-                    setActiveSlideIndex(
-                      (prev) =>
-                        (prev - 1 + activeHeroBanners.length) % activeHeroBanners.length
-                    )
-                  }
-                  className="absolute left-3 top-1/2 z-10 flex h-10 w-10 -translate-y-1/2 items-center justify-center rounded-full bg-black/55 text-white transition-colors hover:bg-black/80"
-                >
-                  <ChevronLeft className="h-5 w-5" />
-                </button>
-                <button
-                  type="button"
-                  aria-label="Próximo banner"
-                  onClick={() =>
-                    setActiveSlideIndex((prev) => (prev + 1) % activeHeroBanners.length)
-                  }
-                  className="absolute right-3 top-1/2 z-10 flex h-10 w-10 -translate-y-1/2 items-center justify-center rounded-full bg-black/55 text-white transition-colors hover:bg-black/80"
-                >
-                  <ChevronRight className="h-5 w-5" />
-                </button>
-                <div className="absolute bottom-4 left-1/2 z-10 flex -translate-x-1/2 items-center gap-2">
-                  {activeHeroBanners.map((b, idx) => (
-                    <button
-                      key={b.id}
-                      type="button"
-                      aria-label={`Ir para banner ${idx + 1}`}
-                      onClick={() => setActiveSlideIndex(idx)}
-                      className={`h-1.5 rounded-full transition-all ${
-                        idx === activeSlideIndex % activeHeroBanners.length
-                          ? 'w-7 bg-[#C9A96E]'
-                          : 'w-2 bg-white/40 hover:bg-white/70'
-                      }`}
-                    />
-                  ))}
+                  {currentBanner.showTextOverlay && (
+                    <div className="absolute inset-0 flex items-center bg-gradient-to-r from-[#1A1523]/88 via-[#1A1523]/52 to-transparent">
+                      <div className="max-w-xl px-7 py-10 sm:px-12 lg:px-16">
+                        {currentBanner.kicker && (
+                          <p className="text-[11px] font-semibold uppercase tracking-[0.22em] text-[#E4C992]">
+                            {currentBanner.kicker}
+                          </p>
+                        )}
+                        {currentBanner.title && (
+                          <h1 className="mt-2.5 font-display text-3xl font-semibold uppercase leading-[1.06] tracking-[0.02em] text-white [text-wrap:balance] sm:text-4xl lg:text-[3rem]">
+                            {currentBanner.title}
+                          </h1>
+                        )}
+                        {currentBanner.subtitle && (
+                          <p className="mt-3.5 max-w-md text-sm leading-relaxed text-white/90 sm:text-[15px]">
+                            {currentBanner.subtitle}
+                          </p>
+                        )}
+                        {currentBanner.ctaLabel && (
+                          <div className="mt-6">
+                            <button
+                              type="button"
+                              onClick={() => handleBannerAction(currentBanner)}
+                              className="inline-flex h-11 items-center gap-2 rounded-xl bg-gradient-to-r from-[#D9BA7C] via-[#C9A96E] to-[#B08A47] px-7 text-xs font-bold uppercase tracking-[0.16em] text-white shadow-lg transition-all hover:brightness-105 whitespace-nowrap"
+                            >
+                              {currentBanner.ctaLabel}
+                              <ArrowRight className="h-4 w-4" />
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )}
                 </div>
-              </>
+              ) : (
+                <div className="grid grid-cols-1 items-stretch bg-[#111113] lg:h-[440px] lg:grid-cols-12">
+                  <div className="flex flex-col justify-center px-7 py-10 sm:px-12 lg:col-span-6 lg:px-14">
+                    {currentBanner.kicker && (
+                      <p className="text-[11px] font-semibold uppercase tracking-[0.2em] text-[#C9A96E]">
+                        {currentBanner.kicker}
+                      </p>
+                    )}
+                    <h1 className="mt-3 max-w-xl font-display text-3xl font-semibold leading-[1.08] tracking-tight text-white [text-wrap:balance] sm:text-4xl lg:text-[2.85rem]">
+                      {currentBanner.title ||
+                        'Engenharia capilar de salão com compra em segundos.'}
+                    </h1>
+                    {currentBanner.subtitle && (
+                      <p className="mt-3.5 max-w-lg text-sm leading-relaxed text-[#D4D4D8] sm:text-[15px]">
+                        {currentBanner.subtitle}
+                      </p>
+                    )}
+
+                    <div className="mt-6 flex flex-wrap items-center gap-3">
+                      <button
+                        type="button"
+                        onClick={() => handleBannerAction(currentBanner)}
+                        className="inline-flex h-11 items-center gap-2 rounded-xl bg-gradient-to-r from-[#D9BA7C] via-[#C9A96E] to-[#B08A47] px-6 text-xs font-bold uppercase tracking-[0.14em] text-white transition-all hover:brightness-105 whitespace-nowrap"
+                      >
+                        {currentBanner.ctaLabel || 'Explorar catálogo'}
+                        <ArrowRight className="h-4 w-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          user ? openAccountModal('profile') : setAuthModalOpen(true)
+                        }
+                        className="inline-flex h-11 items-center gap-2 rounded-xl border border-white/25 px-5 text-xs font-semibold text-white transition-colors hover:border-white/60 whitespace-nowrap"
+                      >
+                        <MessageCircle className="h-4 w-4 text-[#C9A96E]" />
+                        {user ? 'Minha conta verificada' : 'Entrar via WhatsApp / SMS'}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="relative min-h-[260px] bg-[#18181B] lg:col-span-6 lg:min-h-0">
+                    {!failedBannerIds[currentBanner.id] ? (
+                      <picture>
+                        {currentBanner.mobileImageUrl && (
+                          <source
+                            media="(max-width: 767px)"
+                            srcSet={currentBanner.mobileImageUrl}
+                          />
+                        )}
+                        <img
+                          src={currentBanner.imageUrl}
+                          alt={
+                            currentBanner.title ||
+                            "Linha profissional K'enzza Hair Professional"
+                          }
+                          referrerPolicy="no-referrer"
+                          onError={() =>
+                            setFailedBannerIds((prev) => ({
+                              ...prev,
+                              [currentBanner.id]: true,
+                            }))
+                          }
+                          className="h-full w-full object-cover"
+                        />
+                      </picture>
+                    ) : (
+                      <div className="flex h-full w-full items-center justify-center bg-gradient-to-br from-[#18181B] to-[#0E0E11] p-8 text-center">
+                        <span className="font-display text-3xl text-[#C9A96E]">
+                          K&apos;enzza Hair Professional
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* Slider Prev/Next Arrows when 2+ banners are active */}
+              {activeHeroBanners.length > 1 && (
+                <>
+                  <button
+                    type="button"
+                    aria-label="Banner anterior"
+                    onClick={() =>
+                      setActiveSlideIndex(
+                        (prev) =>
+                          (prev - 1 + activeHeroBanners.length) % activeHeroBanners.length
+                      )
+                    }
+                    className="absolute left-3.5 top-1/2 z-10 flex h-10 w-10 -translate-y-1/2 items-center justify-center rounded-full bg-black/45 text-white backdrop-blur-sm transition-colors hover:bg-black/75"
+                  >
+                    <ChevronLeft className="h-5 w-5" />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Próximo banner"
+                    onClick={() =>
+                      setActiveSlideIndex((prev) => (prev + 1) % activeHeroBanners.length)
+                    }
+                    className="absolute right-3.5 top-1/2 z-10 flex h-10 w-10 -translate-y-1/2 items-center justify-center rounded-full bg-black/45 text-white backdrop-blur-sm transition-colors hover:bg-black/75"
+                  >
+                    <ChevronRight className="h-5 w-5" />
+                  </button>
+                </>
+              )}
+            </div>
+
+            {/* Clean Slider Pagination Dots Directly Below Hero Banner */}
+            {activeHeroBanners.length > 1 && (
+              <div className="mt-4 flex items-center justify-center gap-2">
+                {activeHeroBanners.map((b, idx) => (
+                  <button
+                    key={b.id}
+                    type="button"
+                    aria-label={`Ir para banner ${idx + 1}`}
+                    onClick={() => setActiveSlideIndex(idx)}
+                    className={`h-2 rounded-full transition-all ${
+                      idx === activeSlideIndex % activeHeroBanners.length
+                        ? 'w-7 bg-[var(--store-accent)]'
+                        : 'w-2 bg-[#D6D3CC] hover:bg-[#A1A1AA]'
+                    }`}
+                  />
+                ))}
+              </div>
             )}
           </section>
 
-          {/* Section 2: Featured Collection & Conversion Catalog */}
-          <section id="catalogo" className="mx-auto max-w-[1440px] px-4 py-16 sm:px-8 lg:py-20">
+          {/* Section 2: Editorial Visual Image Category Cards */}
+          {visibleCategories.length > 0 && (
+            <section
+              aria-label="Categorias por imagem"
+              className="mx-auto max-w-[1380px] px-4 pt-7 pb-4 sm:px-8 sm:pt-9"
+            >
+              <div className="grid grid-cols-2 gap-3.5 sm:grid-cols-3 sm:gap-4 lg:grid-cols-5 lg:gap-5">
+                {visibleCategories.map((cat) => {
+                  const isActive = activeCategory === cat.id;
+                  const showCategoryImg = Boolean(
+                    cat.imageUrl && !failedCategoryIds[cat.id]
+                  );
+                  return (
+                    <button
+                      key={cat.id}
+                      type="button"
+                      onClick={() => navigateToCategory(cat.id)}
+                      className={`group relative aspect-[3/4.4] w-full overflow-hidden rounded-[24px] bg-[#161518] text-center shadow-[0_12px_30px_-18px_rgba(17,17,19,0.45)] transition-all duration-300 hover:-translate-y-1 ${
+                        isActive
+                          ? 'ring-2 ring-[var(--store-accent)] ring-offset-2 ring-offset-[var(--store-bg)]'
+                          : ''
+                      }`}
+                    >
+                      {showCategoryImg ? (
+                        <img
+                          src={cat.imageUrl}
+                          alt={cat.label}
+                          referrerPolicy="no-referrer"
+                          onError={() =>
+                            setFailedCategoryIds((prev) => ({ ...prev, [cat.id]: true }))
+                          }
+                          className="h-full w-full object-cover object-top transition-transform duration-700 ease-out group-hover:scale-105"
+                        />
+                      ) : (
+                        <div className="h-full w-full bg-gradient-to-br from-[#2B2622] via-[#1B191B] to-[#0E0E11]" />
+                      )}
+
+                      {/* Bottom dark contrast gradient scrim */}
+                      <div
+                        aria-hidden="true"
+                        className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/85 via-black/25 to-black/5 transition-opacity duration-300 group-hover:from-black/80"
+                      />
+
+                      {/* Signature luxury inner hairline border frame */}
+                      <div
+                        aria-hidden="true"
+                        className="pointer-events-none absolute inset-3 rounded-[18px] border border-white/25 transition-colors duration-300 group-hover:border-[#E4C992]/60"
+                      />
+
+                      {/* Centered editorial category title + gold subtitle */}
+                      <div className="absolute inset-x-4 bottom-6 flex flex-col items-center">
+                        <span className="font-display text-lg font-semibold uppercase tracking-[0.06em] text-white drop-shadow-sm sm:text-xl lg:text-[22px] leading-tight">
+                          {cat.label}
+                        </span>
+                        <span className="mt-1.5 text-[10px] font-semibold uppercase tracking-[0.22em] text-[#E4C992]">
+                          {cat.subtitle?.trim() || 'LINHA PROFISSIONAL'}
+                        </span>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
+          )}
+
+          {/* Section 3: Featured Collection & Conversion Catalog */}
+          <section id="catalogo" className="mx-auto max-w-[1380px] px-4 py-14 sm:px-8 lg:py-16">
             <div className="flex flex-col justify-between gap-6 border-b border-[#E6E3DD] pb-8 lg:flex-row lg:items-end">
               <div>
                 <p className="text-xs font-medium text-[var(--store-accent)]">

@@ -1,4 +1,4 @@
-import { useMemo, useState, type FormEvent } from 'react';
+import { useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
   ArrowDown,
   ArrowUp,
@@ -6,8 +6,10 @@ import {
   Eye,
   EyeOff,
   FolderPlus,
+  Image as ImageIcon,
   Pencil,
   Trash2,
+  Upload,
   X,
 } from 'lucide-react';
 import type { Product } from '../data/catalog';
@@ -41,17 +43,24 @@ export function AdminCategoriesTab({
   onError,
 }: AdminCategoriesTabProps) {
   const [newLabel, setNewLabel] = useState('');
+  const [newSubtitle, setNewSubtitle] = useState('');
   const [newSlug, setNewSlug] = useState('');
   const [slugTouched, setSlugTouched] = useState(false);
   const [newDescription, setNewDescription] = useState('');
+  const [newImageUrl, setNewImageUrl] = useState('');
   const [newActive, setNewActive] = useState(true);
   const [newShowInHeader, setNewShowInHeader] = useState(false);
   const [creating, setCreating] = useState(false);
+  const [uploadingFor, setUploadingFor] = useState<'new' | string | null>(null);
+  const newFileRef = useRef<HTMLInputElement | null>(null);
+  const editFileRef = useRef<HTMLInputElement | null>(null);
 
   // Inline edit state
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editLabel, setEditLabel] = useState('');
+  const [editSubtitle, setEditSubtitle] = useState('');
   const [editDescription, setEditDescription] = useState('');
+  const [editImageUrl, setEditImageUrl] = useState('');
   const [busyId, setBusyId] = useState<string | null>(null);
 
   // Inline delete confirmation state
@@ -68,6 +77,54 @@ export function AdminCategoriesTab({
 
   const activeCount = categories.filter((c) => c.active).length;
   const headerCount = categories.filter((c) => c.active && c.showInHeader).length;
+
+  async function uploadCategoryImage(file: File, target: 'new' | string) {
+    if (file.size > 4 * 1024 * 1024) {
+      onError('A imagem da categoria deve ter no máximo 4 MB.');
+      return;
+    }
+    setUploadingFor(target);
+    try {
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(new Error('Falha ao ler imagem'));
+        reader.readAsDataURL(file);
+      });
+      const resp = await fetch('/api/admin/upload-image', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify({ dataUrl, fileName: file.name }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) {
+        onError(data.error || 'Não foi possível enviar a imagem.');
+        return;
+      }
+      if (target === 'new') {
+        setNewImageUrl(data.url);
+      } else {
+        setEditImageUrl(data.url);
+      }
+      onFlash('Foto da categoria enviada. Clique em Salvar para confirmar.');
+    } catch {
+      onError('Erro ao fazer upload da imagem da categoria.');
+    } finally {
+      setUploadingFor(null);
+      if (newFileRef.current) newFileRef.current.value = '';
+      if (editFileRef.current) editFileRef.current.value = '';
+    }
+  }
+
+  function handleFileInput(e: ChangeEvent<HTMLInputElement>, target: 'new' | string) {
+    const file = e.target.files?.[0];
+    if (file) {
+      void uploadCategoryImage(file, target);
+    }
+  }
 
   async function handleCreateCategory(e: FormEvent) {
     e.preventDefault();
@@ -86,8 +143,10 @@ export function AdminCategoriesTab({
         },
         body: JSON.stringify({
           label,
+          subtitle: newSubtitle.trim(),
           id: slugTouched && newSlug.trim() ? newSlug.trim() : slugPreview(label),
           description: newDescription.trim(),
+          imageUrl: newImageUrl.trim(),
           active: newActive,
           showInHeader: newShowInHeader,
         }),
@@ -99,9 +158,11 @@ export function AdminCategoriesTab({
       }
       onCategoriesChanged(data.categories);
       setNewLabel('');
+      setNewSubtitle('');
       setNewSlug('');
       setSlugTouched(false);
       setNewDescription('');
+      setNewImageUrl('');
       setNewActive(true);
       setNewShowInHeader(false);
       onFlash(`Categoria "${data.category.label}" criada com sucesso.`);
@@ -115,7 +176,9 @@ export function AdminCategoriesTab({
   function startEdit(cat: StoreCategoryRecord) {
     setEditingId(cat.id);
     setEditLabel(cat.label);
+    setEditSubtitle(cat.subtitle || '');
     setEditDescription(cat.description || '');
+    setEditImageUrl(cat.imageUrl || '');
     setDeletingId(null);
   }
 
@@ -134,7 +197,9 @@ export function AdminCategoriesTab({
         },
         body: JSON.stringify({
           label: editLabel.trim(),
+          subtitle: editSubtitle.trim(),
           description: editDescription.trim(),
+          imageUrl: editImageUrl.trim(),
         }),
       });
       const data = await resp.json();
@@ -258,10 +323,10 @@ export function AdminCategoriesTab({
     <div className="space-y-6">
       <div>
         <h2 className="text-base font-semibold text-[#111113]">
-          Gerenciamento de Categorias de Produtos
+          Gerenciamento de Categorias e Fotos da Home
         </h2>
         <p className="mt-0.5 text-xs text-[#71717A]">
-          Crie, renomeie, reordene ou oculte categorias exibidas no menu superior, nos filtros do catálogo e no cadastro de produtos.
+          Defina nome, subtítulo dourado, foto vertical exibida nos cards da página inicial, ordem e visibilidade de cada categoria.
         </p>
       </div>
 
@@ -274,7 +339,7 @@ export function AdminCategoriesTab({
           </p>
         </div>
         <div className="rounded-xl border border-[#E6E3DD] bg-white p-4">
-          <p className="text-xs text-[#71717A]">Ativas na loja</p>
+          <p className="text-xs text-[#71717A]">Ativas na vitrine</p>
           <p className="mt-1 font-mono text-2xl font-bold text-[#15803D] tabular-nums">
             {activeCount}
           </p>
@@ -300,23 +365,23 @@ export function AdminCategoriesTab({
       >
         <div className="flex items-center gap-2 text-sm font-semibold text-[#111113]">
           <FolderPlus className="h-4 w-4 text-[#8C6D32]" />
-          <span>Nova categoria</span>
+          <span>Nova categoria com foto</span>
         </div>
 
         <div className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-12">
-          <div className="md:col-span-4">
+          <div className="md:col-span-3">
             <label
               htmlFor="new-cat-label"
               className="block text-xs font-medium text-[#3F3F46]"
             >
-              Nome exibido na loja
+              Título no card
             </label>
             <input
               id="new-cat-label"
               type="text"
               required
               maxLength={50}
-              placeholder="Ex: Cronograma Capilar"
+              placeholder="Ex: Cachos"
               value={newLabel}
               onChange={(e) => {
                 setNewLabel(e.target.value);
@@ -330,16 +395,34 @@ export function AdminCategoriesTab({
 
           <div className="md:col-span-3">
             <label
+              htmlFor="new-cat-sub"
+              className="block text-xs font-medium text-[#3F3F46]"
+            >
+              Subtítulo dourado (card)
+            </label>
+            <input
+              id="new-cat-sub"
+              type="text"
+              maxLength={60}
+              placeholder="Ex: Definição"
+              value={newSubtitle}
+              onChange={(e) => setNewSubtitle(e.target.value)}
+              className="mt-1.5 h-10 w-full rounded-lg border border-[#D9D5CD] px-3 text-sm text-[#111113] focus:border-[#111113] focus:outline-none"
+            />
+          </div>
+
+          <div className="md:col-span-2">
+            <label
               htmlFor="new-cat-slug"
               className="block text-xs font-medium text-[#3F3F46]"
             >
-              Identificador (slug)
+              Identificador
             </label>
             <input
               id="new-cat-slug"
               type="text"
               maxLength={40}
-              placeholder="cronograma_capilar"
+              placeholder="cachos"
               value={newSlug}
               onChange={(e) => {
                 setSlugTouched(true);
@@ -349,22 +432,39 @@ export function AdminCategoriesTab({
             />
           </div>
 
-          <div className="md:col-span-5">
+          <div className="md:col-span-4">
             <label
-              htmlFor="new-cat-desc"
+              htmlFor="new-cat-img"
               className="block text-xs font-medium text-[#3F3F46]"
             >
-              Descrição breve (opcional)
+              Foto vertical do card (3:4)
             </label>
-            <input
-              id="new-cat-desc"
-              type="text"
-              maxLength={180}
-              placeholder="Hidratação, nutrição e reconstrução profissional"
-              value={newDescription}
-              onChange={(e) => setNewDescription(e.target.value)}
-              className="mt-1.5 h-10 w-full rounded-lg border border-[#D9D5CD] px-3 text-sm text-[#111113] focus:border-[#111113] focus:outline-none"
-            />
+            <div className="mt-1.5 flex gap-2">
+              <input
+                id="new-cat-img"
+                type="text"
+                placeholder="Envie uma imagem ou cole URL"
+                value={newImageUrl}
+                onChange={(e) => setNewImageUrl(e.target.value)}
+                className="h-10 min-w-0 flex-1 rounded-lg border border-[#D9D5CD] px-3 text-xs text-[#111113] focus:border-[#111113] focus:outline-none"
+              />
+              <input
+                ref={newFileRef}
+                type="file"
+                accept="image/png,image/jpeg,image/webp"
+                onChange={(e) => handleFileInput(e, 'new')}
+                className="hidden"
+              />
+              <button
+                type="button"
+                disabled={uploadingFor === 'new'}
+                onClick={() => newFileRef.current?.click()}
+                className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-lg border border-[#111113] bg-white px-3 text-xs font-semibold text-[#111113] hover:bg-[#111113] hover:text-white disabled:opacity-50"
+              >
+                <Upload className="h-3.5 w-3.5" />
+                {uploadingFor === 'new' ? '...' : 'Foto'}
+              </button>
+            </div>
           </div>
         </div>
 
@@ -377,7 +477,7 @@ export function AdminCategoriesTab({
                 onChange={(e) => setNewActive(e.target.checked)}
                 className="h-4 w-4 rounded border-[#D9D5CD] accent-[#111113]"
               />
-              <span>Ativa no filtro do catálogo</span>
+              <span>Ativa na vitrine da home</span>
             </label>
             <label className="inline-flex cursor-pointer items-center gap-2">
               <input
@@ -386,7 +486,7 @@ export function AdminCategoriesTab({
                 onChange={(e) => setNewShowInHeader(e.target.checked)}
                 className="h-4 w-4 rounded border-[#D9D5CD] accent-[#111113]"
               />
-              <span>Destacar no menu superior (máx. recomendado: 4)</span>
+              <span>Exibir no menu &ldquo;Para seu cabelo&rdquo;</span>
             </label>
           </div>
 
@@ -405,7 +505,7 @@ export function AdminCategoriesTab({
       <div className="overflow-hidden rounded-xl border border-[#E6E3DD] bg-white">
         <div className="border-b border-[#EFECE6] px-5 py-3.5">
           <p className="text-xs font-semibold text-[#111113]">
-            Ordem e visibilidade das categorias ({categories.length})
+            Cards de categorias na página inicial ({categories.length})
           </p>
         </div>
 
@@ -419,7 +519,7 @@ export function AdminCategoriesTab({
             return (
               <div key={cat.id} className="px-5 py-4">
                 <div className="flex flex-wrap items-center justify-between gap-4">
-                  {/* Left: Reorder + Info */}
+                  {/* Left: Reorder + Thumbnail + Info */}
                   <div className="flex min-w-0 flex-1 items-start gap-3">
                     <div className="flex flex-col gap-1 pt-0.5">
                       <button
@@ -442,16 +542,40 @@ export function AdminCategoriesTab({
                       </button>
                     </div>
 
+                    {/* Portrait Thumbnail Preview */}
+                    <div className="h-14 w-11 shrink-0 overflow-hidden rounded-lg border border-[#E6E3DD] bg-[#18181B]">
+                      {(isEditing ? editImageUrl : cat.imageUrl) ? (
+                        <img
+                          src={isEditing ? editImageUrl : cat.imageUrl}
+                          alt={cat.label}
+                          referrerPolicy="no-referrer"
+                          className="h-full w-full object-cover"
+                        />
+                      ) : (
+                        <div className="flex h-full w-full items-center justify-center text-[#71717A]">
+                          <ImageIcon className="h-4 w-4" />
+                        </div>
+                      )}
+                    </div>
+
                     {isEditing ? (
                       <div className="flex-1 space-y-2.5">
-                        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
                           <input
                             type="text"
                             value={editLabel}
                             maxLength={50}
                             onChange={(e) => setEditLabel(e.target.value)}
-                            placeholder="Nome da categoria"
+                            placeholder="Título no card"
                             className="h-9 rounded-lg border border-[#111113] px-3 text-sm font-medium text-[#111113] focus:outline-none"
+                          />
+                          <input
+                            type="text"
+                            value={editSubtitle}
+                            maxLength={60}
+                            onChange={(e) => setEditSubtitle(e.target.value)}
+                            placeholder="Subtítulo dourado (ex: Home Care)"
+                            className="h-9 rounded-lg border border-[#D9D5CD] px-3 text-xs text-[#111113] focus:border-[#111113] focus:outline-none"
                           />
                           <input
                             type="text"
@@ -462,12 +586,35 @@ export function AdminCategoriesTab({
                             className="h-9 rounded-lg border border-[#D9D5CD] px-3 text-xs text-[#111113] focus:border-[#111113] focus:outline-none"
                           />
                         </div>
-                        <div className="flex items-center gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <input
+                            type="text"
+                            value={editImageUrl}
+                            onChange={(e) => setEditImageUrl(e.target.value)}
+                            placeholder="URL da foto do card ou envie arquivo"
+                            className="h-9 min-w-[200px] flex-1 rounded-lg border border-[#D9D5CD] px-3 text-xs text-[#111113] focus:border-[#111113] focus:outline-none"
+                          />
+                          <input
+                            ref={editFileRef}
+                            type="file"
+                            accept="image/png,image/jpeg,image/webp"
+                            onChange={(e) => handleFileInput(e, cat.id)}
+                            className="hidden"
+                          />
+                          <button
+                            type="button"
+                            disabled={uploadingFor === cat.id}
+                            onClick={() => editFileRef.current?.click()}
+                            className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[#D9D5CD] bg-[#FAF9F7] px-3 text-xs font-semibold text-[#111113] hover:bg-[#EFECE6]"
+                          >
+                            <Upload className="h-3.5 w-3.5" />
+                            {uploadingFor === cat.id ? 'Enviando...' : 'Trocar foto'}
+                          </button>
                           <button
                             type="button"
                             disabled={isBusy}
                             onClick={() => void handleSaveEdit(cat.id)}
-                            className="inline-flex h-8 items-center gap-1.5 rounded-md bg-[#111113] px-3 text-xs font-semibold text-white hover:bg-[#27272A] disabled:opacity-50"
+                            className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#111113] px-3.5 text-xs font-semibold text-white hover:bg-[#27272A] disabled:opacity-50"
                           >
                             <Check className="h-3.5 w-3.5" />
                             Salvar
@@ -475,7 +622,7 @@ export function AdminCategoriesTab({
                           <button
                             type="button"
                             onClick={() => setEditingId(null)}
-                            className="inline-flex h-8 items-center gap-1 rounded-md border border-[#D9D5CD] px-3 text-xs font-medium text-[#52525B] hover:bg-[#F2F0EC]"
+                            className="inline-flex h-9 items-center gap-1 rounded-lg border border-[#D9D5CD] px-3 text-xs font-medium text-[#52525B] hover:bg-[#F2F0EC]"
                           >
                             <X className="h-3.5 w-3.5" />
                             Cancelar
@@ -488,6 +635,16 @@ export function AdminCategoriesTab({
                           <span className="text-sm font-semibold text-[#111113]">
                             {cat.label}
                           </span>
+                          {cat.subtitle && (
+                            <>
+                              <span aria-hidden="true" className="text-[#D4D4D8]">
+                                ·
+                              </span>
+                              <span className="text-xs font-medium text-[#8C6D32]">
+                                {cat.subtitle}
+                              </span>
+                            </>
+                          )}
                           <span aria-hidden="true" className="text-[#D4D4D8]">
                             ·
                           </span>
@@ -581,9 +738,7 @@ export function AdminCategoriesTab({
                       </p>
                       {count > 0 ? (
                         <div className="flex flex-wrap items-center gap-2 text-[#7F1D1D]">
-                          <span>
-                            Mover {count} produto(s) vinculados para:
-                          </span>
+                          <span>Mover {count} produto(s) vinculados para:</span>
                           <select
                             value={reassignTargetId}
                             onChange={(e) => setReassignTargetId(e.target.value)}
