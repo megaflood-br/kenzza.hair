@@ -8,6 +8,7 @@ import {
   Image as ImageIcon,
   KeyRound,
   LayoutDashboard,
+  LifeBuoy,
   Lock,
   LogOut,
   MessageCircle,
@@ -44,6 +45,7 @@ import {
   type OrderRecord,
   type StoreBannersConfig,
   type StoreSettings,
+  type SupportTicketRecord,
 } from '../types/store';
 import { AdminAnalyticsDashboard } from './AdminAnalyticsDashboard';
 import { AdminBannersTab } from './AdminBannersTab';
@@ -51,6 +53,7 @@ import { AdminDatasheetsTab } from './AdminDatasheetsTab';
 import { AdminMelhorEnvioSection } from './AdminMelhorEnvioSection';
 import { AdminOrderLabelModal } from './AdminOrderLabelModal';
 import { AdminProductEditorModal } from './AdminProductEditorModal';
+import { AdminTicketsTab } from './AdminTicketsTab';
 
 interface AdminPanelProps {
   onBackToStore: () => void;
@@ -64,6 +67,7 @@ type AdminTab =
   | 'datasheets'
   | 'banners'
   | 'customers'
+  | 'tickets'
   | 'integrations';
 
 interface OverviewMetrics {
@@ -148,6 +152,7 @@ export function AdminPanel({ onBackToStore, onCatalogMutated }: AdminPanelProps)
   const [orders, setOrders] = useState<OrderRecord[]>([]);
   const [labelModalOrder, setLabelModalOrder] = useState<OrderRecord | null>(null);
   const [customers, setCustomers] = useState<AdminCustomerRecord[]>([]);
+  const [tickets, setTickets] = useState<SupportTicketRecord[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
@@ -249,13 +254,14 @@ export function AdminPanel({ onBackToStore, onCatalogMutated }: AdminPanelProps)
       try {
         const headers = { Authorization: `Bearer ${token}` };
         const targetDays = daysOverride ?? analyticsDays;
-        const [overviewResp, ordersResp, customersResp, catalogResp, analyticsResp] =
+        const [overviewResp, ordersResp, customersResp, catalogResp, analyticsResp, ticketsResp] =
           await Promise.all([
             fetch('/api/admin/overview', { headers }),
             fetch('/api/admin/orders', { headers }),
             fetch('/api/admin/customers', { headers }),
             fetch('/api/catalog', { headers }),
             fetch(`/api/admin/analytics?days=${targetDays}`, { headers }),
+            fetch('/api/admin/tickets', { headers }),
           ]);
 
         if (overviewResp.status === 401) {
@@ -314,6 +320,10 @@ export function AdminPanel({ onBackToStore, onCatalogMutated }: AdminPanelProps)
         if (analyticsResp.ok) {
           const an = (await analyticsResp.json()) as AdminAnalyticsPayload;
           setAnalytics(an);
+        }
+        if (ticketsResp.ok) {
+          const tk = await ticketsResp.json();
+          setTickets(Array.isArray(tk.tickets) ? tk.tickets : []);
         }
       } finally {
         setLoadingData(false);
@@ -921,6 +931,10 @@ export function AdminPanel({ onBackToStore, onCatalogMutated }: AdminPanelProps)
   }
 
   // --- AUTHENTICATED ADMIN DASHBOARD ---
+  const openTicketsCount = tickets.filter(
+    (t) => t.status === 'open' || t.status === 'in_progress'
+  ).length;
+
   const navItems: Array<{ id: AdminTab; label: string; icon: typeof LayoutDashboard }> = [
     { id: 'overview', label: 'Visão Geral', icon: LayoutDashboard },
     { id: 'orders', label: 'Pedidos & Etiquetas', icon: ShoppingBag },
@@ -928,6 +942,11 @@ export function AdminPanel({ onBackToStore, onCatalogMutated }: AdminPanelProps)
     { id: 'datasheets', label: 'Fichas Técnicas', icon: FileText },
     { id: 'banners', label: 'Banners da Loja', icon: ImageIcon },
     { id: 'customers', label: 'Clientes & Salões', icon: Users },
+    {
+      id: 'tickets',
+      label: openTicketsCount > 0 ? `Chamados (${openTicketsCount})` : 'Chamados',
+      icon: LifeBuoy,
+    },
     { id: 'integrations', label: 'Integrações & Frete', icon: Settings },
   ];
 
@@ -1755,6 +1774,19 @@ export function AdminPanel({ onBackToStore, onCatalogMutated }: AdminPanelProps)
               onMutated={async () => {
                 await loadAllAdminData(adminToken);
                 onCatalogMutated();
+              }}
+            />
+          )}
+
+          {/* TAB: CUSTOMER SUPPORT TICKETS */}
+          {activeTab === 'tickets' && adminToken && (
+            <AdminTicketsTab
+              adminToken={adminToken}
+              tickets={tickets}
+              onFlash={flash}
+              onError={flashError}
+              onTicketsChanged={async () => {
+                await loadAllAdminData(adminToken);
               }}
             />
           )}

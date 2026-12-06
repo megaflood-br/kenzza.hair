@@ -14,6 +14,7 @@ export interface UserProfile {
   phone: string;
   formattedPhone: string;
   name: string;
+  salonName?: string;
   email: string;
   document: string;
   accountType: AccountProfileType;
@@ -270,6 +271,40 @@ export interface AdminAnalyticsPayload {
   categoryBreakdown: Array<{ category: string; revenueCents: number; units: number }>;
   topProducts: TopProductMetric[];
   datasheetDownloadsById: Record<string, number>;
+}
+
+export type SupportTicketCategory =
+  | 'pedido_entrega'
+  | 'troca_devolucao'
+  | 'produto_tecnico'
+  | 'cadastro_salao'
+  | 'pagamento'
+  | 'outro';
+
+export type SupportTicketStatus = 'open' | 'in_progress' | 'answered' | 'resolved';
+
+export interface SupportTicketMessage {
+  id: string;
+  sender: 'customer' | 'admin';
+  senderName: string;
+  body: string;
+  createdAt: string;
+}
+
+export interface SupportTicketRecord {
+  id: string;
+  protocol: string;
+  phone: string;
+  formattedPhone: string;
+  customerName: string;
+  customerEmail?: string;
+  category: SupportTicketCategory;
+  subject: string;
+  orderNsu?: string;
+  status: SupportTicketStatus;
+  messages: SupportTicketMessage[];
+  createdAt: string;
+  updatedAt: string;
 }
 
 export function maskBrPhone(value: string): string {

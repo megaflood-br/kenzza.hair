@@ -26,8 +26,11 @@ import {
 } from './data/catalog';
 import { AdminPanel } from './components/AdminPanel';
 import { CartDrawer } from './components/CartDrawer';
+import {
+  CustomerAccountModal,
+  type CustomerAccountTab,
+} from './components/CustomerAccountModal';
 import { ExpressCheckout } from './components/ExpressCheckout';
-import { OrdersDrawer } from './components/OrdersDrawer';
 import { OtpAuthPanel } from './components/OtpAuthPanel';
 import { ProductDetailModal } from './components/ProductDetailModal';
 import { ProductMedia } from './components/ProductMedia';
@@ -109,7 +112,8 @@ export default function App() {
   ]);
   const [cartOpen, setCartOpen] = useState(false);
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
-  const [ordersOpen, setOrdersOpen] = useState(false);
+  const [accountModalOpen, setAccountModalOpen] = useState(false);
+  const [accountModalTab, setAccountModalTab] = useState<CustomerAccountTab>('profile');
   const [orders, setOrders] = useState<OrderRecord[]>([]);
   const [ordersLoading, setOrdersLoading] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
@@ -301,10 +305,23 @@ export default function App() {
   }
 
   useEffect(() => {
-    if (ordersOpen && authToken) {
+    if (accountModalOpen && authToken) {
       void loadUserOrders(authToken);
     }
-  }, [ordersOpen, authToken]);
+  }, [accountModalOpen, authToken]);
+
+  function openAccountModal(tab: CustomerAccountTab) {
+    setAccountModalTab(tab);
+    setAccountModalOpen(true);
+  }
+
+  function handleUserUpdated(nextUser: UserProfile) {
+    setUser(nextUser);
+    setAccountProfile(nextUser.accountType);
+    if (authToken) {
+      void fetchLiveCatalog(authToken);
+    }
+  }
 
   function handleAuthenticated(token: string, nextUser: UserProfile) {
     setAuthToken(token);
@@ -370,7 +387,7 @@ export default function App() {
     setUser(null);
     setAccountProfile('consumer');
     setOrders([]);
-    setOrdersOpen(false);
+    setAccountModalOpen(false);
     void fetchLiveCatalog(null);
     showToast('Você saiu da sua conta. Exibindo preços para consumidor final.');
   }
@@ -527,7 +544,7 @@ export default function App() {
             </button>
             <button
               type="button"
-              onClick={() => setOrdersOpen(true)}
+              onClick={() => openAccountModal('orders')}
               className="transition-colors hover:text-[#111113] whitespace-nowrap shrink-0"
             >
               Meus Pedidos
@@ -536,7 +553,7 @@ export default function App() {
               type="button"
               onClick={() => {
                 if (user) {
-                  setOrdersOpen(true);
+                  openAccountModal('profile');
                 } else {
                   setAuthDefaultProfile('consumer');
                   setAuthModalOpen(true);
@@ -544,7 +561,7 @@ export default function App() {
               }}
               className="transition-colors hover:text-[#111113] whitespace-nowrap shrink-0"
             >
-              {user ? `Conta · ${user.formattedPhone.slice(-4)}` : 'Entrar'}
+              {user ? `Minha Conta · ${user.formattedPhone.slice(-4)}` : 'Entrar'}
             </button>
           </nav>
 
@@ -680,7 +697,9 @@ export default function App() {
                     </button>
                     <button
                       type="button"
-                      onClick={() => setAuthModalOpen(true)}
+                      onClick={() =>
+                        user ? openAccountModal('profile') : setAuthModalOpen(true)
+                      }
                       className="inline-flex h-12 items-center gap-2 rounded-lg border border-white/25 px-5 text-sm font-medium text-white transition-colors hover:border-white/60 whitespace-nowrap"
                     >
                       <MessageCircle className="h-4 w-4 text-[#C9A96E]" />
@@ -1084,17 +1103,24 @@ export default function App() {
             <span aria-hidden="true">·</span>
             <button
               type="button"
-              onClick={() => setAuthModalOpen(true)}
+              onClick={() => (user ? openAccountModal('profile') : setAuthModalOpen(true))}
               className="font-medium text-[#111113] hover:underline"
             >
-              Acesso WhatsApp / SMS
+              {user ? 'Minha Conta' : 'Acesso WhatsApp / SMS'}
             </button>
             <button
               type="button"
-              onClick={() => setOrdersOpen(true)}
+              onClick={() => openAccountModal('orders')}
               className="font-medium text-[#111113] hover:underline"
             >
               Acompanhar Pedido
+            </button>
+            <button
+              type="button"
+              onClick={() => openAccountModal('support')}
+              className="font-medium text-[#111113] hover:underline"
+            >
+              Abrir Chamado
             </button>
             <span aria-hidden="true">·</span>
             <button
@@ -1167,14 +1193,20 @@ export default function App() {
         }}
       />
 
-      {/* Authenticated Orders Drawer */}
-      <OrdersDrawer
-        open={ordersOpen}
+      {/* Full Customer Account Portal (Profile, Address, Orders, Support Tickets) */}
+      <CustomerAccountModal
+        open={accountModalOpen}
+        initialTab={accountModalTab}
+        authToken={authToken}
         user={user}
         orders={orders}
-        loading={ordersLoading}
-        onClose={() => setOrdersOpen(false)}
+        ordersLoading={ordersLoading}
+        onClose={() => setAccountModalOpen(false)}
         onRequestLogin={() => setAuthModalOpen(true)}
+        onUserUpdated={handleUserUpdated}
+        onRefreshOrders={() => {
+          if (authToken) void loadUserOrders(authToken);
+        }}
         onSignOut={handleSignOut}
       />
 

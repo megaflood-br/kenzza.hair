@@ -52,12 +52,47 @@ export interface SavedAddress {
 interface UserRecord {
   phone: string;
   name: string;
+  salonName?: string;
   email: string;
   document: string;
   accountType: AccountProfileType;
   savedAddress?: SavedAddress;
   createdAt: string;
   lastLoginAt: string;
+}
+
+type SupportTicketCategory =
+  | 'pedido_entrega'
+  | 'troca_devolucao'
+  | 'produto_tecnico'
+  | 'cadastro_salao'
+  | 'pagamento'
+  | 'outro';
+
+type SupportTicketStatus = 'open' | 'in_progress' | 'answered' | 'resolved';
+
+interface SupportTicketMessage {
+  id: string;
+  sender: 'customer' | 'admin';
+  senderName: string;
+  body: string;
+  createdAt: string;
+}
+
+interface SupportTicketRecord {
+  id: string;
+  protocol: string;
+  phone: string;
+  formattedPhone: string;
+  customerName: string;
+  customerEmail?: string;
+  category: SupportTicketCategory;
+  subject: string;
+  orderNsu?: string;
+  status: SupportTicketStatus;
+  messages: SupportTicketMessage[];
+  createdAt: string;
+  updatedAt: string;
 }
 
 interface OtpChallenge {
@@ -139,6 +174,7 @@ const users = new Map<string, UserRecord>();
 const otpChallenges = new Map<string, OtpChallenge>();
 const phoneOtpTimestamps = new Map<string, number[]>();
 const orders = new Map<string, OrderRecord>();
+const tickets = new Map<string, SupportTicketRecord>();
 
 // Fixed server-side persistence path for NON-SECRET operational config only
 // (never stores API keys, tokens, or passwords on disk)
@@ -148,6 +184,7 @@ const SHEETS_DIR = path.resolve(DATA_DIR, 'sheets');
 const STORE_CONFIG_PATH = path.resolve(DATA_DIR, 'store-config.json');
 const ORDERS_PATH = path.resolve(DATA_DIR, 'orders.json');
 const USERS_PATH = path.resolve(DATA_DIR, 'users.json');
+const TICKETS_PATH = path.resolve(DATA_DIR, 'tickets.json');
 const ANALYTICS_PATH = path.resolve(DATA_DIR, 'analytics.json');
 
 interface StoreSettingsState {
@@ -512,6 +549,7 @@ function loadPersistedUsers(): void {
           users.set(user.phone, {
             phone: user.phone,
             name: typeof user.name === 'string' ? user.name.slice(0, 100) : '',
+            salonName: typeof user.salonName === 'string' ? user.salonName.slice(0, 100) : undefined,
             email: typeof user.email === 'string' ? user.email.slice(0, 120) : '',
             document: typeof user.document === 'string' ? user.document.replace(/\D/g, '').slice(0, 14) : '',
             accountType: user.accountType === 'professional' ? 'professional' : 'consumer',
@@ -951,10 +989,75 @@ function cleanupUnusedLocalSheet(oldUrl?: string): void {
   }
 }
 
+const VALID_TICKET_CATEGORIES = new Set<SupportTicketCategory>([
+  'pedido_entrega',
+  'troca_devolucao',
+  'produto_tecnico',
+  'cadastro_salao',
+  'pagamento',
+  'outro',
+]);
+
+const VALID_TICKET_STATUSES = new Set<SupportTicketStatus>([
+  'open',
+  'in_progress',
+  'answered',
+  'resolved',
+]);
+
+function loadPersistedTickets(): void {
+  try {
+    if (!TICKETS_PATH.startsWith(DATA_DIR + path.sep)) return;
+    if (!fs.existsSync(TICKETS_PATH)) return;
+    const raw = fs.readFileSync(TICKETS_PATH, 'utf8');
+    const parsed = JSON.parse(raw) as SupportTicketRecord[];
+    if (Array.isArray(parsed)) {
+      for (const item of parsed) {
+        if (item && typeof item.id === 'string' && typeof item.phone === 'string') {
+          tickets.set(item.id, {
+            id: item.id,
+            protocol: typeof item.protocol === 'string' ? item.protocol : item.id,
+            phone: item.phone,
+            formattedPhone:
+              typeof item.formattedPhone === 'string'
+                ? item.formattedPhone
+                : formatBrPhoneDisplay(item.phone),
+            customerName: typeof item.customerName === 'string' ? item.customerName : '',
+            customerEmail: typeof item.customerEmail === 'string' ? item.customerEmail : undefined,
+            category: VALID_TICKET_CATEGORIES.has(item.category) ? item.category : 'outro',
+            subject: typeof item.subject === 'string' ? item.subject.slice(0, 120) : 'Chamado',
+            orderNsu: typeof item.orderNsu === 'string' ? item.orderNsu.slice(0, 60) : undefined,
+            status: VALID_TICKET_STATUSES.has(item.status) ? item.status : 'open',
+            messages: Array.isArray(item.messages) ? item.messages : [],
+            createdAt:
+              typeof item.createdAt === 'string' ? item.createdAt : new Date().toISOString(),
+            updatedAt:
+              typeof item.updatedAt === 'string' ? item.updatedAt : new Date().toISOString(),
+          });
+        }
+      }
+    }
+  } catch {
+    // Non-fatal
+  }
+}
+
+function savePersistedTickets(): void {
+  try {
+    if (!TICKETS_PATH.startsWith(DATA_DIR + path.sep)) return;
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    const all = Array.from(tickets.values());
+    fs.writeFileSync(TICKETS_PATH, JSON.stringify(all, null, 2), 'utf8');
+  } catch {
+    // Non-fatal in read-only sandboxes
+  }
+}
+
 loadPersistedStoreConfig();
 loadPersistedOrders();
 loadPersistedUsers();
 loadPersistedAnalytics();
+loadPersistedTickets();
 
 // Ensure every catalog variant has an explicit purchase cost & salon price initialized
 function ensureVariantPricingDefaults(): void {
@@ -3983,11 +4086,25 @@ async function createServer() {
     if (typeof req.body?.name === 'string') {
       user.name = req.body.name.trim().slice(0, 100);
     }
+    if (typeof req.body?.salonName === 'string') {
+      const cleanedSalon = req.body.salonName.trim().slice(0, 100);
+      user.salonName = cleanedSalon || undefined;
+    }
     if (typeof req.body?.email === 'string') {
-      user.email = req.body.email.trim().slice(0, 120);
+      const emailTrimmed = req.body.email.trim().slice(0, 120);
+      if (emailTrimmed && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailTrimmed)) {
+        res.status(400).json({ error: 'Informe um e-mail válido.' });
+        return;
+      }
+      user.email = emailTrimmed;
     }
     if (typeof req.body?.document === 'string') {
-      user.document = req.body.document.replace(/\D/g, '').slice(0, 14);
+      const docDigits = req.body.document.replace(/\D/g, '').slice(0, 14);
+      if (docDigits && docDigits.length !== 11 && docDigits.length !== 14) {
+        res.status(400).json({ error: 'Informe um CPF (11 dígitos) ou CNPJ (14 dígitos) válido.' });
+        return;
+      }
+      user.document = docDigits;
     }
     if (req.body?.accountType === 'consumer' || req.body?.accountType === 'professional') {
       user.accountType = req.body.accountType;
@@ -3995,17 +4112,21 @@ async function createServer() {
     if (req.body?.savedAddress && typeof req.body.savedAddress === 'object') {
       const addr = req.body.savedAddress;
       const cepDigits = typeof addr.cep === 'string' ? addr.cep.replace(/\D/g, '').slice(0, 8) : '';
-      if (cepDigits.length === 8) {
-        user.savedAddress = {
-          cep: cepDigits,
-          street: String(addr.street || '').trim().slice(0, 120),
-          number: String(addr.number || '').trim().slice(0, 20),
-          complement: String(addr.complement || '').trim().slice(0, 80),
-          neighborhood: String(addr.neighborhood || '').trim().slice(0, 80),
-          city: String(addr.city || '').trim().slice(0, 80),
-          state: String(addr.state || '').trim().toUpperCase().slice(0, 2),
-        };
+      const street = String(addr.street || '').trim().slice(0, 120);
+      const number = String(addr.number || '').trim().slice(0, 20);
+      if (cepDigits.length !== 8 || !street || !number) {
+        res.status(400).json({ error: 'Preencha CEP (8 dígitos), rua e número do endereço.' });
+        return;
       }
+      user.savedAddress = {
+        cep: cepDigits,
+        street,
+        number,
+        complement: String(addr.complement || '').trim().slice(0, 80),
+        neighborhood: String(addr.neighborhood || '').trim().slice(0, 80),
+        city: String(addr.city || '').trim().slice(0, 80),
+        state: String(addr.state || '').trim().toUpperCase().slice(0, 2),
+      };
     }
 
     savePersistedUsers();
@@ -4564,6 +4685,177 @@ async function createServer() {
       .filter((o) => o.phone === req.userPhone)
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
     res.json({ orders: userOrders });
+  });
+
+  // 9. Customer Support Tickets (strictly scoped to authenticated userPhone)
+  app.get('/api/tickets', requireAuth, (req: AuthenticatedRequest, res) => {
+    const userTickets = Array.from(tickets.values())
+      .filter((t) => t.phone === req.userPhone)
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    res.json({ tickets: userTickets });
+  });
+
+  app.post('/api/tickets', requireAuth, (req: AuthenticatedRequest, res) => {
+    const user = users.get(req.userPhone!);
+    if (!user) {
+      res.status(404).json({ error: 'Conta não encontrada.' });
+      return;
+    }
+
+    const rawCategory = String(req.body?.category || 'outro') as SupportTicketCategory;
+    const category: SupportTicketCategory = VALID_TICKET_CATEGORIES.has(rawCategory)
+      ? rawCategory
+      : 'outro';
+    const subject = String(req.body?.subject || '').trim().slice(0, 120);
+    const messageBody = String(req.body?.message || '').trim().slice(0, 2000);
+    const rawOrderNsu = typeof req.body?.orderNsu === 'string' ? req.body.orderNsu.trim().slice(0, 60) : '';
+
+    if (subject.length < 3) {
+      res.status(400).json({ error: 'Informe um assunto com pelo menos 3 caracteres.' });
+      return;
+    }
+    if (messageBody.length < 5) {
+      res.status(400).json({ error: 'Descreva sua solicitação com mais detalhes.' });
+      return;
+    }
+
+    let linkedOrderNsu: string | undefined;
+    if (rawOrderNsu) {
+      const existingOrder = orders.get(rawOrderNsu);
+      if (!existingOrder || existingOrder.phone !== user.phone) {
+        res.status(400).json({ error: 'Pedido selecionado não encontrado na sua conta.' });
+        return;
+      }
+      linkedOrderNsu = existingOrder.orderNsu;
+    }
+
+    const nowIso = new Date().toISOString();
+    const id = crypto.randomUUID();
+    const protocolNum = crypto.randomInt(1000, 9999);
+    const protocol = `CH-${new Date().getFullYear()}-${protocolNum}`;
+    const displayName = user.name || `Cliente ${formatBrPhoneDisplay(user.phone)}`;
+
+    const ticket: SupportTicketRecord = {
+      id,
+      protocol,
+      phone: user.phone,
+      formattedPhone: formatBrPhoneDisplay(user.phone),
+      customerName: displayName,
+      customerEmail: user.email || undefined,
+      category,
+      subject,
+      ...(linkedOrderNsu ? { orderNsu: linkedOrderNsu } : {}),
+      status: 'open',
+      messages: [
+        {
+          id: crypto.randomUUID(),
+          sender: 'customer',
+          senderName: displayName,
+          body: messageBody,
+          createdAt: nowIso,
+        },
+      ],
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    tickets.set(id, ticket);
+    savePersistedTickets();
+    res.status(201).json({ ticket });
+  });
+
+  app.post('/api/tickets/:ticketId/messages', requireAuth, (req: AuthenticatedRequest, res) => {
+    const ticketId = String(req.params.ticketId || '').trim();
+    const ticket = tickets.get(ticketId);
+    if (!ticket || ticket.phone !== req.userPhone) {
+      res.status(404).json({ error: 'Chamado não encontrado.' });
+      return;
+    }
+
+    const body = String(req.body?.body || '').trim().slice(0, 2000);
+    if (body.length < 2) {
+      res.status(400).json({ error: 'Escreva uma mensagem antes de enviar.' });
+      return;
+    }
+
+    const user = users.get(req.userPhone!);
+    const nowIso = new Date().toISOString();
+    ticket.messages.push({
+      id: crypto.randomUUID(),
+      sender: 'customer',
+      senderName: user?.name || ticket.customerName || `Cliente ${ticket.formattedPhone}`,
+      body,
+      createdAt: nowIso,
+    });
+    if (ticket.status === 'answered' || ticket.status === 'resolved') {
+      ticket.status = 'open';
+    }
+    ticket.updatedAt = nowIso;
+    savePersistedTickets();
+    res.json({ ticket });
+  });
+
+  // 10. Admin Support Tickets Management
+  app.get('/api/admin/tickets', requireAdmin, (_req, res) => {
+    const statusPriority: Record<SupportTicketStatus, number> = {
+      open: 0,
+      in_progress: 1,
+      answered: 2,
+      resolved: 3,
+    };
+    const all = Array.from(tickets.values()).sort((a, b) => {
+      const pDiff = statusPriority[a.status] - statusPriority[b.status];
+      if (pDiff !== 0) return pDiff;
+      return b.updatedAt.localeCompare(a.updatedAt);
+    });
+    const openCount = all.filter((t) => t.status === 'open' || t.status === 'in_progress').length;
+    res.json({ tickets: all, openCount });
+  });
+
+  app.post('/api/admin/tickets/:ticketId/reply', requireAdmin, (req, res) => {
+    const ticketId = String(req.params.ticketId || '').trim();
+    const ticket = tickets.get(ticketId);
+    if (!ticket) {
+      res.status(404).json({ error: 'Chamado não encontrado.' });
+      return;
+    }
+    const body = String(req.body?.body || '').trim().slice(0, 2000);
+    if (body.length < 2) {
+      res.status(400).json({ error: 'Escreva uma resposta antes de enviar.' });
+      return;
+    }
+    const nextStatus = req.body?.status as SupportTicketStatus | undefined;
+    const nowIso = new Date().toISOString();
+    ticket.messages.push({
+      id: crypto.randomUUID(),
+      sender: 'admin',
+      senderName: "Atendimento K'enzza",
+      body,
+      createdAt: nowIso,
+    });
+    ticket.status =
+      nextStatus && VALID_TICKET_STATUSES.has(nextStatus) ? nextStatus : 'answered';
+    ticket.updatedAt = nowIso;
+    savePersistedTickets();
+    res.json({ ticket });
+  });
+
+  app.patch('/api/admin/tickets/:ticketId', requireAdmin, (req, res) => {
+    const ticketId = String(req.params.ticketId || '').trim();
+    const ticket = tickets.get(ticketId);
+    if (!ticket) {
+      res.status(404).json({ error: 'Chamado não encontrado.' });
+      return;
+    }
+    const nextStatus = req.body?.status as SupportTicketStatus;
+    if (!VALID_TICKET_STATUSES.has(nextStatus)) {
+      res.status(400).json({ error: 'Status de chamado inválido.' });
+      return;
+    }
+    ticket.status = nextStatus;
+    ticket.updatedAt = new Date().toISOString();
+    savePersistedTickets();
+    res.json({ ticket });
   });
 
   // Vite middleware in development, static dist in production
